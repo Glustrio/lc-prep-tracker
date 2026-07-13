@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, 'public');
-const DATA_DIR = path.join(ROOT, 'data');
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
 const PORT = Number(process.env.PORT || 4173);
 const MAX_STATE_BYTES = 2 * 1024 * 1024;
@@ -145,7 +145,14 @@ const LC_QUERY = `query recentAc($username: String!, $limit: Int!) {
   }
 }`;
 
-async function leetcodeSync(username) {
+const SLUG_RE = /^[a-z0-9-]{1,80}$/;
+const LC_QUESTION_QUERY = `query q($slug: String!) {
+  question(titleSlug: $slug) {
+    questionFrontendId title titleSlug difficulty isPaidOnly topicTags { name }
+  }
+}`;
+
+async function leetcodeGraphQL(query, variables) {
   const resp = await fetch('https://leetcode.com/graphql/', {
     method: 'POST',
     headers: {
@@ -153,7 +160,7 @@ async function leetcodeSync(username) {
       'Referer': 'https://leetcode.com',
       'User-Agent': 'leetcode-prep-tracker (local personal app)',
     },
-    body: JSON.stringify({ query: LC_QUERY, variables: { username, limit: 20 } }),
+    body: JSON.stringify({ query, variables }),
     signal: AbortSignal.timeout(15000),
   });
   if (!resp.ok) throw new Error(`LeetCode responded ${resp.status}`);
@@ -163,6 +170,10 @@ async function leetcodeSync(username) {
     throw new Error(`LeetCode error: ${msg}`);
   }
   return data.data;
+}
+
+function leetcodeSync(username) {
+  return leetcodeGraphQL(LC_QUERY, { username, limit: 20 });
 }
 
 async function serveStatic(req, res, urlPath) {
@@ -229,6 +240,24 @@ const server = http.createServer(async (req, res) => {
       try {
         const data = await leetcodeSync(username);
         return sendJSON(res, 200, { data });
+      } catch (e) {
+        return sendJSON(res, 502, { error: e.message });
+      }
+    }
+
+    if (req.method === 'POST' && p === '/api/problem-info') {
+      let parsed;
+      try {
+        parsed = JSON.parse(await readBody(req, 4096));
+      } catch {
+        return sendJSON(res, 400, { error: 'invalid JSON' });
+      }
+      const slug = String(parsed.slug || '');
+      if (!SLUG_RE.test(slug)) return sendJSON(res, 400, { error: 'invalid slug' });
+      try {
+        const data = await leetcodeGraphQL(LC_QUESTION_QUERY, { slug });
+        if (!data.question) return sendJSON(res, 404, { error: 'problem not found on LeetCode' });
+        return sendJSON(res, 200, { question: data.question });
       } catch (e) {
         return sendJSON(res, 502, { error: e.message });
       }

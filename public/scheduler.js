@@ -47,6 +47,7 @@ export function defaultState() {
     },
     problems: {},          // id -> { status, step, nextReview, lastSolved, attempts:[], notes, gotcha }
     dayLog: {},            // dateISO -> { assigned:[ids], doneNew:[ids], doneReviews:[ids] }
+    custom: [],            // user-added problems: { id, num, title, slug, topic, difficulty, core:false, custom:true }
     lastSync: null,
   };
 }
@@ -105,8 +106,41 @@ export function sanitizeState(raw) {
     const ids = (x) => Array.isArray(x) ? x.filter(v => typeof v === 'string') : [];
     d.dayLog[date] = { assigned: ids(l.assigned), doneNew: ids(l.doneNew), doneReviews: ids(l.doneReviews) };
   }
+  const SLUG_RE = /^[a-z0-9-]{1,80}$/;
+  if (Array.isArray(raw.custom)) {
+    const seen = new Set();
+    for (const c of raw.custom) {
+      if (!c || typeof c !== 'object') continue;
+      if (typeof c.slug !== 'string' || !SLUG_RE.test(c.slug) || seen.has(c.slug)) continue;
+      if (typeof c.title !== 'string' || !c.title) continue;
+      seen.add(c.slug);
+      d.custom.push({
+        id: typeof c.id === 'string' ? c.id : `lc-${c.slug}`,
+        num: Number.isInteger(c.num) ? c.num : null,
+        title: c.title.slice(0, 200),
+        slug: c.slug,
+        topic: typeof c.topic === 'string' && c.topic ? c.topic.slice(0, 60) : 'Custom',
+        difficulty: ['Easy', 'Medium', 'Hard'].includes(c.difficulty) ? c.difficulty : 'Medium',
+        video: null,
+        core: false,
+        custom: true,
+      });
+    }
+  }
+
   d.lastSync = typeof raw.lastSync === 'string' ? raw.lastSync : null;
   return d;
+}
+
+// Activity per day (new solves + reviews) for the trailing `days` window.
+export function activityCounts(state, endISO, days) {
+  const out = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const date = addDays(endISO, -i);
+    const log = state.dayLog[date];
+    out.push({ date, count: log ? log.doneNew.length + log.doneReviews.length : 0 });
+  }
+  return out;
 }
 
 export function problemEntry(state, id) {
@@ -137,9 +171,10 @@ export function isReviewDay(state, dateISO) {
 }
 
 // ---- problem list under current mode, roadmap order ----
+// User-added custom problems always count, whatever the list mode.
 
 export function activeProblems(state, problems) {
-  return state.settings.listMode === 'all' ? problems : problems.filter(p => p.core);
+  return state.settings.listMode === 'all' ? problems : problems.filter(p => p.core || p.custom);
 }
 
 // ---- daily assignment of new problems (stable within a day) ----
@@ -158,6 +193,7 @@ export function assignToday(state, problems, dateISO) {
     const taken = new Set(log.assigned);
     for (const p of activeProblems(state, problems)) {
       if (log.assigned.length >= quota) break;
+      if (p.custom) continue; // customs are user-paced, not part of the roadmap quota
       const e = state.problems[p.id];
       if (e && e.status !== 'unseen') continue;
       if (taken.has(p.id)) continue;
@@ -173,6 +209,7 @@ export function pullExtra(state, problems, dateISO) {
   const log = state.dayLog[dateISO] || (state.dayLog[dateISO] = { assigned: [], doneNew: [], doneReviews: [] });
   const taken = new Set(log.assigned);
   for (const p of activeProblems(state, problems)) {
+    if (p.custom) continue;
     const e = state.problems[p.id];
     if (e && e.status !== 'unseen') continue;
     if (taken.has(p.id)) continue;
@@ -248,16 +285,34 @@ export function recordReview(state, id, dateISO, rating, minutes) {
   return e;
 }
 
-// Mark solved externally (LeetCode sync) without a self-rating.
-export function recordSyncedSolve(state, id, dateISO) {
+// Mark solved externally (LeetCode sync) without a self-rating. The review is
+// scheduled from today, not the (possibly months-old) submission date, so a
+// first sync doesn't bury the user in overdue reviews.
+export function recordSyncedSolve(state, id, dateISO, today = todayISO()) {
   const e = problemEntry(state, id);
   if (e.status !== 'unseen') return e;
   e.attempts.push({ date: dateISO, rating: RATINGS.GOOD, blind: false, minutes: null, synced: true });
   e.status = 'solved';
   e.lastSolved = dateISO;
   e.step = 0;
-  e.nextReview = addDays(dateISO, REVIEW_STEPS[0]);
+  e.nextReview = addDays(dateISO > today ? dateISO : today, REVIEW_STEPS[0]);
   return e;
+}
+
+// One-time repair for states created before recordSyncedSolve scheduled from
+// today: spread never-reviewed synced solves that are long overdue across the
+// coming days (~3 per day) instead of dumping them all on one Review Day.
+// Idempotent: repaired entries are no longer >10 days overdue.
+export function restaggerOverdueSynced(state, today = todayISO()) {
+  let i = 0;
+  for (const e of Object.values(state.problems)) {
+    if (e.status === 'solved' && e.nextReview && daysBetween(e.nextReview, today) > 10 &&
+        e.attempts.length === 1 && e.attempts[0]?.synced) {
+      e.nextReview = addDays(today, REVIEW_STEPS[0] + Math.floor(i / 3));
+      i++;
+    }
+  }
+  return i;
 }
 
 // ---- stats ----

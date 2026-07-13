@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -11,11 +12,16 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = 4517;
 const BASE = `http://127.0.0.1:${PORT}`;
 let proc;
+let dataDir;
 
 test.before(async () => {
-  // isolate: back up any real state file
-  try { await fs.rename(path.join(ROOT, 'data/state.json'), path.join(ROOT, 'data/state.json.testbak')); } catch {}
-  proc = spawn('node', ['server.mjs'], { cwd: ROOT, env: { ...process.env, PORT: String(PORT) }, stdio: 'ignore' });
+  // Fully isolated data dir — tests never touch the user's real data/.
+  dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lcprep-test-'));
+  proc = spawn('node', ['server.mjs'], {
+    cwd: ROOT,
+    env: { ...process.env, PORT: String(PORT), DATA_DIR: dataDir },
+    stdio: 'ignore',
+  });
   for (let i = 0; i < 40; i++) {
     try { await fetch(`${BASE}/api/state`); return; } catch { await new Promise(r => setTimeout(r, 100)); }
   }
@@ -24,9 +30,7 @@ test.before(async () => {
 
 test.after(async () => {
   proc?.kill();
-  try { await fs.rm(path.join(ROOT, 'data/state.json')); } catch {}
-  try { await fs.rm(path.join(ROOT, 'data/state.json.bak')); } catch {}
-  try { await fs.rename(path.join(ROOT, 'data/state.json.testbak'), path.join(ROOT, 'data/state.json')); } catch {}
+  try { await fs.rm(dataDir, { recursive: true, force: true }); } catch {}
 });
 
 const VALID_STATE = JSON.stringify({ version: 1, settings: { startDate: '2026-07-01' }, problems: {}, dayLog: {} });
@@ -143,5 +147,15 @@ test('rejects localhost Origin without the app port (default-port hole)', async 
       body: VALID_STATE,
     });
     assert.equal(r.status, 403, origin);
+  }
+});
+
+test('problem-info validates slug format', async () => {
+  for (const slug of ['../etc', 'two sum', 'x'.repeat(90), '', 'UPPER', 'a){b']) {
+    const r = await fetch(`${BASE}/api/problem-info`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug }),
+    });
+    assert.equal(r.status, 400, `slug ${JSON.stringify(slug)}`);
   }
 });

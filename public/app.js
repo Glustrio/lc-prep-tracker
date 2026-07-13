@@ -5,8 +5,15 @@ import { PROBLEMS, TOPICS } from '/problems.js';
 import * as S from '/scheduler.js';
 import { RESOURCE_SECTIONS, TIPS, METHOD_NOTE } from '/resources.js';
 
-const byId = new Map(PROBLEMS.map(p => [p.id, p]));
-const bySlug = new Map(PROBLEMS.map(p => [p.slug, p]));
+// Roadmap problems + user-added customs; rebuilt whenever state changes shape.
+let ALL = PROBLEMS;
+let byId = new Map();
+let bySlug = new Map();
+function rebuildIndex() {
+  ALL = PROBLEMS.concat(state?.custom || []);
+  byId = new Map(ALL.map(p => [p.id, p]));
+  bySlug = new Map(ALL.map(p => [p.slug, p]));
+}
 
 let state = null;
 let tab = 'today';
@@ -214,10 +221,10 @@ function today() {
   const d = S.todayISO();
   const dayNum = S.dayNumber(state, d);
   const reviewDay = S.isReviewDay(state, d);
-  const log = S.assignToday(state, PROBLEMS, d);
+  const log = S.assignToday(state, ALL, d);
   save();
 
-  const due = S.dueReviews(state, PROBLEMS, d);
+  const due = S.dueReviews(state, ALL, d);
   const doneReviews = log.doneReviews.length;
   const streak = S.streak(state, d);
 
@@ -229,7 +236,7 @@ function today() {
     el('span', { class: 'sub' }, `🔥 ${streak}-day streak`),
   ));
 
-  const curTopic = S.currentTopic(state, PROBLEMS);
+  const curTopic = S.currentTopic(state, ALL);
   if (curTopic) root.append(el('div', { class: 'sub' }, 'Current topic: ', el('strong', {}, curTopic)));
 
   // Reviews first — they're the part that compounds.
@@ -259,8 +266,18 @@ function today() {
     if (allDone) {
       root.append(el('div', { class: 'prob-body' },
         el('span', { class: 'done-msg' }, `✓ Daily quota done.`),
-        el('button', { class: 'btn', onclick: () => { S.pullExtra(state, PROBLEMS, S.todayISO()); save(); render(); } }, '+1 extra problem')));
+        el('button', { class: 'btn', onclick: () => { S.pullExtra(state, ALL, S.todayISO()); save(); render(); } }, '+1 extra problem')));
     }
+  }
+
+  // User-added problems waiting to be solved (outside the roadmap quota).
+  const pendingCustom = (state.custom || []).filter(p => {
+    const e = state.problems[p.id];
+    return (!e || e.status === 'unseen') || log.doneNew.includes(p.id);
+  });
+  if (pendingCustom.length) {
+    root.append(el('h2', {}, 'Added by you', ' ', el('span', { class: 'sub' }, 'solve whenever — these don’t count against the daily quota')));
+    for (const p of pendingCustom) root.append(problemCard(p));
   }
   return root;
 }
@@ -270,8 +287,8 @@ const expandedTopics = new Set();
 function roadmap() {
   const root = el('div', {});
   root.append(el('h2', {}, 'Roadmap'), el('div', { class: 'sub' }, 'NeetCode’s topic order. Finish each topic to unlock intuition for the next.'));
-  const progress = S.topicProgress(state, PROBLEMS);
-  const cur = S.currentTopic(state, PROBLEMS);
+  const progress = S.topicProgress(state, ALL);
+  const cur = S.currentTopic(state, ALL);
   for (const t of progress) {
     const open = expandedTopics.has(t.topic);
     const row = el('div', { class: 'card topic-row' });
@@ -288,7 +305,7 @@ function roadmap() {
     row.append(el('div', { class: 'bar' }, el('i', { class: pct >= 100 ? 'full' : '', style: `width:${pct}%` })));
     if (open) {
       const list = el('div', { class: 'topic-problems' });
-      for (const p of S.activeProblems(state, PROBLEMS).filter(p => p.topic === t.topic)) {
+      for (const p of S.activeProblems(state, ALL).filter(p => p.topic === t.topic)) {
         const e = state.problems[p.id];
         const icon = !e || e.status === 'unseen' ? '·' : e.status === 'mastered' ? '★' : '✓';
         list.append(el('div', { class: 'tp-row', onclick: (ev) => { ev.stopPropagation(); openDetail(p); } },
@@ -304,9 +321,50 @@ function roadmap() {
 
 // ---------- Problems (search/filter) ----------
 const filter = { q: '', topic: '', diff: '', status: '' };
+async function addCustomProblem(input) {
+  const m = input.trim().toLowerCase().match(/(?:leetcode\.com\/problems\/)?([a-z0-9-]{1,80})\/?/);
+  const slug = m?.[1];
+  if (!slug) return toast('Paste a LeetCode problem URL or slug');
+  if (bySlug.has(slug)) {
+    const existing = bySlug.get(slug);
+    toast(existing.custom ? 'Already in your added problems' : 'Already on the roadmap — search for it below');
+    return;
+  }
+  try {
+    const r = await fetch('/api/problem-info', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug }),
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'lookup failed');
+    const q = j.question;
+    state.custom = state.custom || [];
+    state.custom.push({
+      id: `lc-${q.titleSlug}`,
+      num: Number(q.questionFrontendId) || null,
+      title: q.title,
+      slug: q.titleSlug,
+      topic: q.topicTags?.[0]?.name || 'Custom',
+      difficulty: ['Easy', 'Medium', 'Hard'].includes(q.difficulty) ? q.difficulty : 'Medium',
+      video: null,
+      core: false,
+      custom: true,
+    });
+    rebuildIndex();
+    save(); render();
+    toast(`Added “${q.title}”${q.isPaidOnly ? ' (premium problem)' : ''} — find it under Today → Added by you`);
+  } catch (err) {
+    toast(`Couldn’t add: ${err.message}`);
+  }
+}
+
 function problemsView() {
   const root = el('div', {});
   root.append(el('h2', {}, 'All problems'));
+  const addInput = el('input', { type: 'text', placeholder: 'Add any LeetCode problem — paste URL or slug…', style: 'flex:1; min-width:220px' });
+  addInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') addCustomProblem(addInput.value); });
+  root.append(el('div', { class: 'filters' }, addInput,
+    el('button', { class: 'btn primary', onclick: () => addCustomProblem(addInput.value) }, 'Add')));
   const controls = el('div', { class: 'filters' },
     el('input', { type: 'search', placeholder: 'Search title…', value: filter.q,
       oninput: (e) => { filter.q = e.target.value; refresh(); } }),
@@ -325,7 +383,7 @@ function problemsView() {
   function refresh() {
     const q = filter.q.trim().toLowerCase();
     const rows = [];
-    for (const p of S.activeProblems(state, PROBLEMS)) {
+    for (const p of S.activeProblems(state, ALL)) {
       if (q && !p.title.toLowerCase().includes(q)) continue;
       if (filter.topic && p.topic !== filter.topic) continue;
       if (filter.diff && p.difficulty !== filter.diff) continue;
@@ -335,6 +393,7 @@ function problemsView() {
         el('span', { class: 'tp-status', style: st !== 'unseen' ? 'color:var(--good-text)' : 'color:var(--muted)' },
           st === 'unseen' ? '·' : st === 'mastered' ? '★' : '✓'),
         el('span', {}, p.title), diffBadge(p), el('span', { class: 'badge topic' }, p.topic),
+        p.custom ? el('span', { class: 'badge status-solved' }, 'ADDED') : null,
         state.problems[p.id]?.nextReview ? el('span', { class: 'small muted' }, `review ${fmtDate(state.problems[p.id].nextReview)}`) : null,
       ));
     }
@@ -384,6 +443,15 @@ function openDetail(p, promptGotcha = false) {
         e.status === 'unseen'
           ? el('button', { class: 'btn primary', onclick: () => { S.recordSolve(state, p.id, S.todayISO(), 2, null); save(); modal.close(); render(); } }, 'Mark solved today')
           : null,
+        p.custom
+          ? el('button', { class: 'btn danger', onclick: () => {
+              if (!confirm(`Remove “${p.title}” and its history?`)) return;
+              state.custom = (state.custom || []).filter(c => c.id !== p.id);
+              delete state.problems[p.id];
+              rebuildIndex();
+              save(); modal.close(); render();
+            } }, 'Remove problem')
+          : null,
         el('button', { class: 'btn', onclick: () => modal.close() }, 'Close')),
     ));
   modal.showModal();
@@ -393,13 +461,13 @@ function openDetail(p, promptGotcha = false) {
 // ---------- Stats ----------
 function stats() {
   const d = S.todayISO();
-  const o = S.overallStats(state, PROBLEMS);
+  const o = S.overallStats(state, ALL);
   const root = el('div', {});
   root.append(el('h2', {}, 'Progress'));
   root.append(el('div', { class: 'tiles' },
     tile(S.dayNumber(state, d), 'Day'),
     tile(`${S.streak(state, d)}`, 'Day streak'),
-    tile(`${o.solved}/${o.total}`, state.settings.listMode === 'core' ? 'NeetCode 150' : 'Problems solved'),
+    tile(`${o.solved}/${o.total}`, state.settings.listMode === 'core' && !(state.custom || []).length ? 'NeetCode 150' : 'Problems solved'),
     tile(o.mastered, 'Mastered'),
     tile(o.blind, 'Blind reviews'),
     tile(o.attempts, 'Total attempts'),
@@ -418,7 +486,7 @@ function stats() {
   root.append(diffCard);
 
   // 14-day review forecast — single series, direct labels on non-zero bars.
-  const fc = S.upcomingReviews(state, PROBLEMS, d, 14);
+  const fc = S.upcomingReviews(state, ALL, d, 14);
   const max = Math.max(1, ...fc.map(c => c.count));
   const chart = el('div', { class: 'card chart' },
     el('h3', { style: 'margin-top:0' }, 'Blind reviews — next 14 days'),
@@ -435,8 +503,31 @@ function stats() {
   chart.append(cols, axis);
   root.append(chart);
 
+  // Activity heatmap — trailing 20 weeks, aligned to weeks ending today.
+  const DAYS = 140;
+  const acts = S.activityCounts(state, d, DAYS);
+  const level = (c) => c === 0 ? 0 : c <= 2 ? 1 : c <= 4 ? 2 : c <= 6 ? 3 : 4;
+  const heat = el('div', { class: 'card chart' },
+    el('h3', { style: 'margin-top:0' }, 'Activity', ' ', el('span', { class: 'sub' }, 'solves + reviews per day')));
+  const gridEl = el('div', { class: 'heatmap' });
+  // Pad the start so columns are calendar weeks (rows Sun→Sat).
+  const firstDow = new Date(...acts[0].date.split('-').map((x, i) => i === 1 ? Number(x) - 1 : Number(x))).getDay();
+  for (let i = 0; i < firstDow; i++) gridEl.append(el('i', { class: 'pad' }));
+  for (const a of acts) {
+    gridEl.append(el('i', { class: `l${level(a.count)}`,
+      title: `${fmtDate(a.date)}: ${a.count} ${a.count === 1 ? 'activity' : 'activities'}` }));
+  }
+  heat.append(gridEl,
+    el('div', { class: 'heat-legend sub' }, 'less ',
+      [0, 1, 2, 3, 4].map(l => el('i', { class: `l${l}` })), ' more'));
+  root.append(heat);
+
+  root.append(el('div', { class: 'prob-body', style: 'margin-top:12px' },
+    el('button', { class: 'btn primary', onclick: () => downloadShareCard(o, d) }, 'Download progress card'),
+    el('span', { class: 'sub' }, 'A shareable PNG of your stats — send it to your study buddies.')));
+
   const tp = el('div', { class: 'card chart' }, el('h3', { style: 'margin-top:0' }, 'By topic'));
-  for (const t of S.topicProgress(state, PROBLEMS)) {
+  for (const t of S.topicProgress(state, ALL)) {
     const pct = t.total ? (t.solved / t.total) * 100 : 0;
     tp.append(el('div', { class: 'diff-row' },
       el('span', { class: 'diff-label', style: 'width:170px' }, t.topic),
@@ -447,6 +538,61 @@ function stats() {
   return root;
 }
 function tile(v, k) { return el('div', { class: 'tile' }, el('div', { class: 'v' }, String(v)), el('div', { class: 'k' }, k)); }
+
+// Render a shareable 1200x630 progress card on a canvas and download it.
+function downloadShareCard(o, dateISO) {
+  const W = 1200, H = 630;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  const dark = document.documentElement.dataset.theme === 'dark';
+  const bg = dark ? '#1a1a19' : '#fcfcfb';
+  const ink = dark ? '#ffffff' : '#0b0b0b';
+  const ink2 = dark ? '#c3c2b7' : '#52514e';
+  const accent = dark ? '#3987e5' : '#2a78d6';
+  const grid = dark ? '#2c2c2a' : '#e1e0d9';
+
+  x.fillStyle = bg; x.fillRect(0, 0, W, H);
+  x.fillStyle = accent; x.fillRect(0, 0, W, 10);
+
+  const font = (px, weight = 400) => `${weight} ${px}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  x.fillStyle = ink; x.font = font(40, 800);
+  x.fillText('LC Prep', 70, 110);
+  x.fillStyle = accent; x.fillText('.', 70 + x.measureText('LC Prep').width, 110);
+  x.fillStyle = ink2; x.font = font(26);
+  x.fillText(`Day ${S.dayNumber(state, dateISO)} · ${fmtDate(dateISO)}`, 70, 155);
+
+  const stats = [
+    [String(S.streak(state, dateISO)), 'day streak'],
+    [`${o.solved}/${o.total}`, state.settings.listMode === 'core' ? 'NeetCode 150' : 'problems'],
+    [String(o.mastered), 'mastered'],
+    [String(o.blind), 'blind reviews'],
+  ];
+  stats.forEach(([v, k], i) => {
+    const sx = 70 + i * 270;
+    x.fillStyle = ink; x.font = font(72, 800);
+    x.fillText(v, sx, 300);
+    x.fillStyle = ink2; x.font = font(24, 600);
+    x.fillText(k, sx, 340);
+  });
+
+  // Overall progress bar
+  const pct = o.total ? o.solved / o.total : 0;
+  x.fillStyle = grid;
+  x.beginPath(); x.roundRect(70, 420, W - 140, 26, 13); x.fill();
+  if (pct > 0) {
+    x.fillStyle = accent;
+    x.beginPath(); x.roundRect(70, 420, Math.max(26, (W - 140) * pct), 26, 13); x.fill();
+  }
+  x.fillStyle = ink2; x.font = font(24);
+  x.fillText(`${Math.round(pct * 100)}% of the roadmap solved`, 70, 490);
+  x.fillText('grinding the NeetCode roadmap · built with a local, free tracker', 70, 570);
+
+  c.toBlob((blob) => {
+    const a = el('a', { href: URL.createObjectURL(blob), download: `lc-prep-day-${S.dayNumber(state, dateISO)}.png` });
+    document.body.append(a); a.click(); a.remove();
+  }, 'image/png');
+}
 
 // ---------- Resources ----------
 function resources() {
@@ -557,6 +703,7 @@ function settings() {
           const parsed = JSON.parse(await f.text());
           if (!parsed || typeof parsed !== 'object' || !parsed.settings || !parsed.problems || !parsed.dayLog) throw new Error('not a valid backup');
           state = S.sanitizeState(parsed);
+          rebuildIndex();
           save(); render();
           toast('Backup imported');
         } catch (err) { toast(`Import failed: ${err.message}`); }
@@ -564,6 +711,7 @@ function settings() {
       el('button', { class: 'btn danger', onclick: () => {
         if (confirm('Reset ALL progress? Export a backup first if unsure.')) {
           state = S.defaultState();
+          rebuildIndex();
           save(); render();
         }
       } }, 'Reset everything')));
@@ -586,7 +734,9 @@ window.addEventListener('hashchange', () => {
 (async function boot() {
   const raw = await loadState();
   state = raw ? S.sanitizeState(raw) : S.defaultState();
+  rebuildIndex();
   if (!raw) save();
+  else if (S.restaggerOverdueSynced(state) > 0) save();
   const h = location.hash.slice(1);
   if (VIEWS[h]) tab = h;
   render();

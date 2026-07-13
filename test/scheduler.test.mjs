@@ -121,11 +121,33 @@ test('synced solves mark unseen problems but never downgrade existing progress',
   const s = freshState();
   S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.EASY, 5);
   const before = JSON.stringify(s.problems.a1);
-  S.recordSyncedSolve(s, 'a1', '2026-07-10');
+  S.recordSyncedSolve(s, 'a1', '2026-07-10', '2026-07-10');
   assert.equal(JSON.stringify(s.problems.a1), before); // unchanged
-  S.recordSyncedSolve(s, 'b1', '2026-07-10');
+  S.recordSyncedSolve(s, 'b1', '2026-07-10', '2026-07-10');
   assert.equal(s.problems.b1.status, 'solved');
   assert.equal(s.problems.b1.nextReview, '2026-07-13');
+  // A months-old submission schedules from today, not from January.
+  S.recordSyncedSolve(s, 'b2', '2026-01-05', '2026-07-10');
+  assert.equal(s.problems.b2.nextReview, '2026-07-13');
+});
+
+test('restaggerOverdueSynced spreads long-overdue synced reviews ~3/day', () => {
+  const s = freshState();
+  for (const [id, date] of [['a1', '2026-01-10'], ['a2', '2026-02-01'], ['a3', '2026-03-01'], ['b1', '2026-04-01']]) {
+    const e = S.problemEntry(s, id);
+    e.status = 'solved';
+    e.attempts.push({ date, rating: 2, blind: false, minutes: null, synced: true });
+    e.nextReview = S.addDays(date, 3);
+  }
+  // A recently-due one and a genuinely reviewed one must be left alone.
+  S.recordSolve(s, 'a4', '2026-07-05', 2, 10); // due 07-08, only 5d overdue
+  const fixed = S.restaggerOverdueSynced(s, '2026-07-13');
+  assert.equal(fixed, 4);
+  assert.deepEqual(
+    ['a1', 'a2', 'a3', 'b1'].map(id => s.problems[id].nextReview),
+    ['2026-07-16', '2026-07-16', '2026-07-16', '2026-07-17']);
+  assert.equal(s.problems.a4.nextReview, '2026-07-08');
+  assert.equal(S.restaggerOverdueSynced(s, '2026-07-13'), 0); // idempotent
 });
 
 test('streak counts consecutive active days; today pending does not break it', () => {
@@ -234,4 +256,45 @@ test('sanitizeState survives hostile/corrupt backups', () => {
   assert.equal(round.problems.a1.gotcha, 'hash map');
   assert.equal(round.problems.a1.attempts.length, 1);
   assert.equal(round.problems.a1.nextReview, good.problems.a1.nextReview);
+});
+
+test('custom problems: never auto-assigned, but reviewed and counted in core mode', () => {
+  const s = freshState();
+  const withCustom = PROBLEMS.concat([{ id: 'lc-zed', title: 'Zed', slug: 'zed', topic: 'Custom', difficulty: 'Hard', core: false, custom: true }]);
+  const log = S.assignToday(s, withCustom, '2026-07-01');
+  assert.ok(!log.assigned.includes('lc-zed'));
+  assert.equal(S.pullExtra(s, withCustom, '2026-07-01'), 'b1');
+  // Solved custom joins the review ladder and shows up as due, even in core mode
+  S.recordSolve(s, 'lc-zed', '2026-07-01', S.RATINGS.GOOD, 20);
+  const due = S.dueReviews(s, withCustom, '2026-07-04');
+  assert.ok(due.some(x => x.id === 'lc-zed'));
+  const stats = S.overallStats(s, withCustom);
+  assert.equal(stats.solved, 1);
+});
+
+test('sanitizeState keeps valid customs and drops junk ones', () => {
+  const st = S.sanitizeState({
+    settings: {}, problems: {}, dayLog: {},
+    custom: [
+      { slug: 'design-twitter-ii', title: 'Design Twitter II', difficulty: 'Hard', topic: 'Design', num: 999 },
+      { slug: 'BAD SLUG!', title: 'x' },
+      { slug: 'no-title' },
+      null,
+      { slug: 'design-twitter-ii', title: 'dupe' },
+    ],
+  });
+  assert.equal(st.custom.length, 1);
+  assert.equal(st.custom[0].id, 'lc-design-twitter-ii');
+  assert.equal(st.custom[0].custom, true);
+});
+
+test('activityCounts returns a trailing window with zeros for idle days', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a1', '2026-07-10', 2, 5);
+  S.recordSolve(s, 'a2', '2026-07-10', 2, 5);
+  S.recordReview(s, 'a1', '2026-07-12', 2);
+  const acts = S.activityCounts(s, '2026-07-12', 5);
+  assert.equal(acts.length, 5);
+  assert.deepEqual(acts.map(a => a.count), [0, 0, 2, 0, 1]);
+  assert.equal(acts[0].date, '2026-07-08');
 });

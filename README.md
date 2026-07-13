@@ -33,6 +33,11 @@ Keep it running in a terminal tab, or start it on demand; your progress lives in
 - **Stats**: streak, progress by topic/difficulty, 14-day review forecast.
 - **Resources tab**: curated free interview-prep resources (system design,
   behavioral, mocks) plus distilled community advice.
+- **Add any LeetCode problem**: paste a problem URL or slug in the Problems tab —
+  it's fetched from LeetCode and joins your review system (without disturbing
+  the roadmap order; find it under Today → "Added by you").
+- **Activity heatmap** (GitHub-style) and a **downloadable progress card** PNG
+  to share with study buddies — both on the Stats tab.
 - **Export/import** JSON backups from Settings.
 
 ## Where your data lives
