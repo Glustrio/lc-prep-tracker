@@ -298,3 +298,18 @@ test('activityCounts returns a trailing window with zeros for idle days', () => 
   assert.deepEqual(acts.map(a => a.count), [0, 0, 2, 0, 1]);
   assert.equal(acts[0].date, '2026-07-08');
 });
+
+test('sanitizeState accepts the widened plan ranges and rejects out-of-range', () => {
+  let st = S.sanitizeState({ settings: { newPerDay: 1, reviewEvery: 7 }, problems: {}, dayLog: {} });
+  assert.equal(st.settings.newPerDay, 1);
+  assert.equal(st.settings.reviewEvery, 7);
+  st = S.sanitizeState({ settings: { newPerDay: 99, reviewEvery: 0 }, problems: {}, dayLog: {} });
+  assert.equal(st.settings.newPerDay, 3);
+  assert.equal(st.settings.reviewEvery, 3);
+  // reviewEvery=1: every day is a review day
+  const s = S.defaultState();
+  s.settings.startDate = '2026-07-01';
+  s.settings.reviewEvery = 1;
+  assert.equal(S.isReviewDay(s, '2026-07-01'), true);
+  assert.equal(S.isReviewDay(s, '2026-07-02'), true);
+});

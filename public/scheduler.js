@@ -65,8 +65,8 @@ export function sanitizeState(raw) {
   const s = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
   d.settings.startDate = asDate(s.startDate, d.settings.startDate);
   if (d.settings.startDate > todayISO()) d.settings.startDate = todayISO();
-  d.settings.newPerDay = s.newPerDay === 2 ? 2 : 3;
-  d.settings.reviewEvery = [2, 3, 4].includes(s.reviewEvery) ? s.reviewEvery : 3;
+  d.settings.newPerDay = Number.isInteger(s.newPerDay) && s.newPerDay >= 1 && s.newPerDay <= 10 ? s.newPerDay : 3;
+  d.settings.reviewEvery = Number.isInteger(s.reviewEvery) && s.reviewEvery >= 1 && s.reviewEvery <= 7 ? s.reviewEvery : 3;
   d.settings.listMode = s.listMode === 'all' ? 'all' : 'core';
   d.settings.username = typeof s.username === 'string' ? s.username.slice(0, 40) : '';
   d.settings.theme = ['light', 'dark'].includes(s.theme) ? s.theme : 'auto';
