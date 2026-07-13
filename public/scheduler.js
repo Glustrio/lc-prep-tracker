@@ -1,0 +1,259 @@
+// Scheduling engine: daily new-problem picks + spaced-repetition blind reviews.
+// Pure functions over the state object; used by the browser app and node tests.
+
+export const REVIEW_STEPS = [3, 7, 14, 30, 60]; // days until next blind review, by step
+export const RATINGS = { AGAIN: 0, HARD: 1, GOOD: 2, EASY: 3 };
+
+// ---- date helpers (local-time ISO dates, YYYY-MM-DD) ----
+
+export function toISODate(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function todayISO() {
+  return toISODate(new Date());
+}
+
+export function addDays(iso, n) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  dt.setDate(dt.getDate() + n);
+  return toISODate(dt);
+}
+
+export function daysBetween(fromISO, toISO) {
+  const [y1, m1, d1] = fromISO.split('-').map(Number);
+  const [y2, m2, d2] = toISO.split('-').map(Number);
+  const a = new Date(y1, m1 - 1, d1);
+  const b = new Date(y2, m2 - 1, d2);
+  return Math.round((b - a) / 86400000);
+}
+
+// ---- state ----
+
+export function defaultState() {
+  return {
+    version: 1,
+    settings: {
+      startDate: todayISO(),
+      newPerDay: 3,        // 2 or 3
+      reviewEvery: 3,      // "every 3rd day" cadence
+      listMode: 'core',    // 'core' (NeetCode 150) or 'all'
+      username: '',
+      theme: 'auto',
+    },
+    problems: {},          // id -> { status, step, nextReview, lastSolved, attempts:[], notes, gotcha }
+    dayLog: {},            // dateISO -> { assigned:[ids], doneNew:[ids], doneReviews:[ids] }
+    lastSync: null,
+  };
+}
+
+export function problemEntry(state, id) {
+  if (!state.problems[id]) {
+    state.problems[id] = {
+      status: 'unseen',    // unseen | solved | mastered
+      step: 0,
+      nextReview: null,
+      lastSolved: null,
+      attempts: [],        // { date, rating, blind, minutes }
+      notes: '',
+      gotcha: '',
+    };
+  }
+  return state.problems[id];
+}
+
+// ---- day / cadence ----
+
+export function dayNumber(state, dateISO) {
+  return daysBetween(state.settings.startDate, dateISO) + 1;
+}
+
+export function isReviewDay(state, dateISO) {
+  const n = dayNumber(state, dateISO);
+  const every = state.settings.reviewEvery || 3;
+  return n > 0 && n % every === 0;
+}
+
+// ---- problem list under current mode, roadmap order ----
+
+export function activeProblems(state, problems) {
+  return state.settings.listMode === 'all' ? problems : problems.filter(p => p.core);
+}
+
+// ---- daily assignment of new problems (stable within a day) ----
+
+export function assignToday(state, problems, dateISO) {
+  const log = state.dayLog[dateISO] || (state.dayLog[dateISO] = { assigned: [], doneNew: [], doneReviews: [] });
+  if (log.assigned.length > 0) {
+    // Drop any that got solved through other means (e.g. sync) and weren't logged today
+    log.assigned = log.assigned.filter(id => {
+      const e = state.problems[id];
+      return !e || e.status === 'unseen' || log.doneNew.includes(id);
+    });
+  }
+  const want = Math.max(0, (state.settings.newPerDay || 3) - log.assigned.length);
+  if (want > 0) {
+    const taken = new Set(log.assigned);
+    for (const p of activeProblems(state, problems)) {
+      if (taken.size - log.assigned.length + log.assigned.length >= state.settings.newPerDay) break;
+      const e = state.problems[p.id];
+      if (e && e.status !== 'unseen') continue;
+      if (taken.has(p.id)) continue;
+      log.assigned.push(p.id);
+      taken.add(p.id);
+      if (log.assigned.length >= state.settings.newPerDay) break;
+    }
+  }
+  return log;
+}
+
+// Pull one extra new problem beyond today's quota.
+export function pullExtra(state, problems, dateISO) {
+  const log = state.dayLog[dateISO] || (state.dayLog[dateISO] = { assigned: [], doneNew: [], doneReviews: [] });
+  const taken = new Set(log.assigned);
+  for (const p of activeProblems(state, problems)) {
+    const e = state.problems[p.id];
+    if (e && e.status !== 'unseen') continue;
+    if (taken.has(p.id)) continue;
+    log.assigned.push(p.id);
+    return p.id;
+  }
+  return null;
+}
+
+// ---- reviews ----
+
+export function dueReviews(state, problems, dateISO) {
+  const byId = new Map(problems.map(p => [p.id, p]));
+  const due = [];
+  for (const [id, e] of Object.entries(state.problems)) {
+    if ((e.status === 'solved' || e.status === 'mastered') && e.nextReview && e.nextReview <= dateISO && byId.has(id)) {
+      due.push({ id, overdueDays: daysBetween(e.nextReview, dateISO) });
+    }
+  }
+  due.sort((a, b) => b.overdueDays - a.overdueDays);
+  return due;
+}
+
+export function upcomingReviews(state, problems, dateISO, horizonDays) {
+  const byId = new Map(problems.map(p => [p.id, p]));
+  const counts = [];
+  for (let i = 0; i < horizonDays; i++) counts.push({ date: addDays(dateISO, i), count: 0 });
+  const idx = new Map(counts.map((c, i) => [c.date, i]));
+  for (const [id, e] of Object.entries(state.problems)) {
+    if (!e.nextReview || !byId.has(id)) continue;
+    if (e.nextReview <= dateISO) counts[0].count++; // overdue piles onto today
+    else if (idx.has(e.nextReview)) counts[idx.get(e.nextReview)].count++;
+  }
+  return counts;
+}
+
+// Record a first (non-review) solve of a new problem.
+export function recordSolve(state, id, dateISO, rating, minutes) {
+  const e = problemEntry(state, id);
+  e.attempts.push({ date: dateISO, rating, blind: false, minutes: minutes ?? null });
+  e.status = 'solved';
+  e.lastSolved = dateISO;
+  // Struggled/failed first attempts come back sooner.
+  e.step = 0;
+  const first = rating <= RATINGS.HARD ? 2 : REVIEW_STEPS[0];
+  e.nextReview = addDays(dateISO, first);
+  const log = state.dayLog[dateISO] || (state.dayLog[dateISO] = { assigned: [], doneNew: [], doneReviews: [] });
+  if (!log.doneNew.includes(id)) log.doneNew.push(id);
+  return e;
+}
+
+// Record a blind review attempt; advances or resets the interval ladder.
+export function recordReview(state, id, dateISO, rating, minutes) {
+  const e = problemEntry(state, id);
+  e.attempts.push({ date: dateISO, rating, blind: true, minutes: minutes ?? null });
+  e.lastSolved = dateISO;
+  if (rating === RATINGS.AGAIN) {
+    e.step = 0;
+    e.status = 'solved';
+    e.nextReview = addDays(dateISO, 2);
+  } else if (rating === RATINGS.HARD) {
+    // stay on the same step, slightly shorter gap
+    e.nextReview = addDays(dateISO, Math.max(2, Math.round(REVIEW_STEPS[e.step] * 0.6)));
+  } else {
+    const jump = rating === RATINGS.EASY ? 2 : 1;
+    e.step = Math.min(REVIEW_STEPS.length - 1, e.step + jump);
+    e.nextReview = addDays(dateISO, REVIEW_STEPS[e.step]);
+    if (e.step >= REVIEW_STEPS.length - 1) e.status = 'mastered';
+  }
+  const log = state.dayLog[dateISO] || (state.dayLog[dateISO] = { assigned: [], doneNew: [], doneReviews: [] });
+  if (!log.doneReviews.includes(id)) log.doneReviews.push(id);
+  return e;
+}
+
+// Mark solved externally (LeetCode sync) without a self-rating.
+export function recordSyncedSolve(state, id, dateISO) {
+  const e = problemEntry(state, id);
+  if (e.status !== 'unseen') return e;
+  e.attempts.push({ date: dateISO, rating: RATINGS.GOOD, blind: false, minutes: null, synced: true });
+  e.status = 'solved';
+  e.lastSolved = dateISO;
+  e.step = 0;
+  e.nextReview = addDays(dateISO, REVIEW_STEPS[0]);
+  return e;
+}
+
+// ---- stats ----
+
+export function streak(state, dateISO) {
+  let s = 0;
+  let d = dateISO;
+  const active = (log) => log && (log.doneNew.length > 0 || log.doneReviews.length > 0);
+  if (!active(state.dayLog[d])) d = addDays(d, -1); // today not done yet doesn't break streak
+  while (active(state.dayLog[d])) {
+    s++;
+    d = addDays(d, -1);
+  }
+  return s;
+}
+
+export function topicProgress(state, problems) {
+  const topics = [];
+  const seen = new Map();
+  for (const p of activeProblems(state, problems)) {
+    if (!seen.has(p.topic)) {
+      seen.set(p.topic, { topic: p.topic, total: 0, solved: 0, mastered: 0 });
+      topics.push(seen.get(p.topic));
+    }
+    const t = seen.get(p.topic);
+    t.total++;
+    const e = state.problems[p.id];
+    if (e && e.status !== 'unseen') t.solved++;
+    if (e && e.status === 'mastered') t.mastered++;
+  }
+  return topics;
+}
+
+export function currentTopic(state, problems) {
+  for (const p of activeProblems(state, problems)) {
+    const e = state.problems[p.id];
+    if (!e || e.status === 'unseen') return p.topic;
+  }
+  return null;
+}
+
+export function overallStats(state, problems) {
+  const act = activeProblems(state, problems);
+  let solved = 0, mastered = 0, attempts = 0, blind = 0;
+  const byDiff = { Easy: [0, 0], Medium: [0, 0], Hard: [0, 0] }; // [solved, total]
+  for (const p of act) {
+    byDiff[p.difficulty][1]++;
+    const e = state.problems[p.id];
+    if (e) {
+      attempts += e.attempts.length;
+      blind += e.attempts.filter(a => a.blind).length;
+      if (e.status !== 'unseen') { solved++; byDiff[p.difficulty][0]++; }
+      if (e.status === 'mastered') mastered++;
+    }
+  }
+  return { total: act.length, solved, mastered, attempts, blind, byDiff };
+}

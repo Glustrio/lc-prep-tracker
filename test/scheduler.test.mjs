@@ -1,0 +1,170 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as S from '../public/scheduler.js';
+
+const PROBLEMS = [
+  { id: 'a1', title: 'A1', slug: 'a1', topic: 'Arrays', difficulty: 'Easy', core: true },
+  { id: 'a2', title: 'A2', slug: 'a2', topic: 'Arrays', difficulty: 'Easy', core: true },
+  { id: 'a3', title: 'A3', slug: 'a3', topic: 'Arrays', difficulty: 'Medium', core: true },
+  { id: 'a4', title: 'A4', slug: 'a4', topic: 'Arrays', difficulty: 'Medium', core: false },
+  { id: 'b1', title: 'B1', slug: 'b1', topic: 'Two Pointers', difficulty: 'Easy', core: true },
+  { id: 'b2', title: 'B2', slug: 'b2', topic: 'Two Pointers', difficulty: 'Hard', core: true },
+];
+
+function freshState(startDate = '2026-07-01') {
+  const s = S.defaultState();
+  s.settings.startDate = startDate;
+  return s;
+}
+
+test('date helpers roundtrip and cross month boundaries', () => {
+  assert.equal(S.addDays('2026-07-30', 3), '2026-08-02');
+  assert.equal(S.addDays('2026-01-01', -1), '2025-12-31');
+  assert.equal(S.daysBetween('2026-07-01', '2026-07-12'), 11);
+});
+
+test('day number and every-3rd-day review cadence', () => {
+  const s = freshState('2026-07-01');
+  assert.equal(S.dayNumber(s, '2026-07-01'), 1);
+  assert.equal(S.isReviewDay(s, '2026-07-01'), false);
+  assert.equal(S.isReviewDay(s, '2026-07-03'), true);  // day 3
+  assert.equal(S.isReviewDay(s, '2026-07-06'), true);  // day 6
+  assert.equal(S.isReviewDay(s, '2026-07-05'), false);
+});
+
+test('assigns newPerDay problems in roadmap order, stable within the day', () => {
+  const s = freshState();
+  const log = S.assignToday(s, PROBLEMS, '2026-07-01');
+  assert.deepEqual(log.assigned, ['a1', 'a2', 'a3']);
+  // Re-running the same day doesn't change the assignment
+  const log2 = S.assignToday(s, PROBLEMS, '2026-07-01');
+  assert.deepEqual(log2.assigned, ['a1', 'a2', 'a3']);
+});
+
+test('core list mode excludes non-150 problems; all mode includes them', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a1', '2026-07-01', 2, 10);
+  S.recordSolve(s, 'a2', '2026-07-01', 2, 10);
+  S.recordSolve(s, 'a3', '2026-07-01', 2, 10);
+  const log = S.assignToday(s, PROBLEMS, '2026-07-02');
+  assert.deepEqual(log.assigned, ['b1', 'b2']); // skips a4 (not core)
+  s.settings.listMode = 'all';
+  const s2 = freshState();
+  s2.settings.listMode = 'all';
+  const logAll = S.assignToday(s2, PROBLEMS, '2026-07-01');
+  assert.deepEqual(logAll.assigned, ['a1', 'a2', 'a3']);
+});
+
+test('solved problems drop out of next day assignment; next topic reached in order', () => {
+  const s = freshState();
+  s.settings.newPerDay = 2;
+  S.assignToday(s, PROBLEMS, '2026-07-01');
+  S.recordSolve(s, 'a1', '2026-07-01', 2, 15);
+  S.recordSolve(s, 'a2', '2026-07-01', 1, 25);
+  const day2 = S.assignToday(s, PROBLEMS, '2026-07-02');
+  assert.deepEqual(day2.assigned, ['a3', 'b1']);
+});
+
+test('first solve schedules review: good=3d, struggled=2d', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.GOOD, 10);
+  assert.equal(s.problems.a1.nextReview, '2026-07-04');
+  S.recordSolve(s, 'a2', '2026-07-01', S.RATINGS.HARD, 30);
+  assert.equal(s.problems.a2.nextReview, '2026-07-03');
+});
+
+test('review ladder: good climbs 3→7→14→30→60 and masters at top', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.GOOD, 10);
+  let d = '2026-07-04';
+  S.recordReview(s, 'a1', d, S.RATINGS.GOOD); // step 0->1, +7
+  assert.equal(s.problems.a1.nextReview, S.addDays(d, 7));
+  d = s.problems.a1.nextReview;
+  S.recordReview(s, 'a1', d, S.RATINGS.GOOD); // ->2, +14
+  assert.equal(s.problems.a1.nextReview, S.addDays(d, 14));
+  d = s.problems.a1.nextReview;
+  S.recordReview(s, 'a1', d, S.RATINGS.GOOD); // ->3, +30
+  d = s.problems.a1.nextReview;
+  S.recordReview(s, 'a1', d, S.RATINGS.GOOD); // ->4 (top), +60, mastered
+  assert.equal(s.problems.a1.status, 'mastered');
+  assert.equal(s.problems.a1.nextReview, S.addDays(d, 60));
+});
+
+test('review ratings: again resets, hard repeats sooner, easy jumps two', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.GOOD, 10);
+  S.recordReview(s, 'a1', '2026-07-04', S.RATINGS.GOOD); // step 1
+  S.recordReview(s, 'a1', '2026-07-11', S.RATINGS.AGAIN); // reset
+  assert.equal(s.problems.a1.step, 0);
+  assert.equal(s.problems.a1.nextReview, '2026-07-13'); // +2
+  S.recordReview(s, 'a1', '2026-07-13', S.RATINGS.EASY); // jump 2 -> step 2, +14
+  assert.equal(s.problems.a1.step, 2);
+  assert.equal(s.problems.a1.nextReview, S.addDays('2026-07-13', 14));
+  const s2 = freshState();
+  S.recordSolve(s2, 'a1', '2026-07-01', S.RATINGS.GOOD, 10);
+  S.recordReview(s2, 'a1', '2026-07-04', S.RATINGS.HARD); // stay step 0, +max(2, .6*3)=2
+  assert.equal(s2.problems.a1.step, 0);
+  assert.equal(s2.problems.a1.nextReview, '2026-07-06');
+});
+
+test('dueReviews returns overdue first and only due items', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.GOOD, 10); // due 07-04
+  S.recordSolve(s, 'a2', '2026-07-02', S.RATINGS.GOOD, 10); // due 07-05
+  S.recordSolve(s, 'a3', '2026-07-05', S.RATINGS.GOOD, 10); // due 07-08
+  const due = S.dueReviews(s, PROBLEMS, '2026-07-05');
+  assert.deepEqual(due.map(x => x.id), ['a1', 'a2']);
+  assert.equal(due[0].overdueDays, 1);
+});
+
+test('synced solves mark unseen problems but never downgrade existing progress', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.EASY, 5);
+  const before = JSON.stringify(s.problems.a1);
+  S.recordSyncedSolve(s, 'a1', '2026-07-10');
+  assert.equal(JSON.stringify(s.problems.a1), before); // unchanged
+  S.recordSyncedSolve(s, 'b1', '2026-07-10');
+  assert.equal(s.problems.b1.status, 'solved');
+  assert.equal(s.problems.b1.nextReview, '2026-07-13');
+});
+
+test('streak counts consecutive active days; today pending does not break it', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a1', '2026-07-01', 2, 5);
+  S.recordSolve(s, 'a2', '2026-07-02', 2, 5);
+  S.recordSolve(s, 'a3', '2026-07-03', 2, 5);
+  assert.equal(S.streak(s, '2026-07-03'), 3);
+  assert.equal(S.streak(s, '2026-07-04'), 3); // today not done yet
+  assert.equal(S.streak(s, '2026-07-06'), 0); // gap on the 4th/5th
+});
+
+test('upcomingReviews piles overdue onto today and buckets future dates', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.GOOD, 5); // due 07-04 (overdue)
+  S.recordSolve(s, 'a2', '2026-07-03', S.RATINGS.GOOD, 5); // due 07-06
+  const fc = S.upcomingReviews(s, PROBLEMS, '2026-07-05', 7);
+  assert.equal(fc[0].count, 1); // overdue a1 on today
+  assert.equal(fc[1].date, '2026-07-06');
+  assert.equal(fc[1].count, 1);
+});
+
+test('pullExtra adds the next unseen problem beyond the quota', () => {
+  const s = freshState();
+  S.assignToday(s, PROBLEMS, '2026-07-01');
+  const extra = S.pullExtra(s, PROBLEMS, '2026-07-01');
+  assert.equal(extra, 'b1');
+  assert.deepEqual(s.dayLog['2026-07-01'].assigned, ['a1', 'a2', 'a3', 'b1']);
+});
+
+test('topicProgress and currentTopic track roadmap position', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a1', '2026-07-01', 2, 5);
+  const tp = S.topicProgress(s, PROBLEMS);
+  assert.equal(tp[0].topic, 'Arrays');
+  assert.equal(tp[0].solved, 1);
+  assert.equal(tp[0].total, 3); // core-only
+  assert.equal(S.currentTopic(s, PROBLEMS), 'Arrays');
+  S.recordSolve(s, 'a2', '2026-07-01', 2, 5);
+  S.recordSolve(s, 'a3', '2026-07-01', 2, 5);
+  assert.equal(S.currentTopic(s, PROBLEMS), 'Two Pointers');
+});
