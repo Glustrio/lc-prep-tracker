@@ -168,3 +168,70 @@ test('topicProgress and currentTopic track roadmap position', () => {
   S.recordSolve(s, 'a3', '2026-07-01', 2, 5);
   assert.equal(S.currentTopic(s, PROBLEMS), 'Two Pointers');
 });
+
+test('easy first solve starts one rung up (7 days out)', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.EASY, 5);
+  assert.equal(s.problems.a1.step, 1);
+  assert.equal(s.problems.a1.nextReview, '2026-07-08');
+});
+
+test('recordReview clamps a corrupt step instead of producing NaN dates', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.GOOD, 5);
+  s.problems.a1.step = 7; // corrupt (out of range)
+  S.recordReview(s, 'a1', '2026-07-04', S.RATINGS.HARD);
+  assert.match(s.problems.a1.nextReview, /^\d{4}-\d{2}-\d{2}$/);
+  s.problems.a1.step = undefined;
+  S.recordReview(s, 'a1', '2026-07-10', S.RATINGS.GOOD);
+  assert.match(s.problems.a1.nextReview, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('sanitizeState survives hostile/corrupt backups', () => {
+  // Empty shells
+  let st = S.sanitizeState({ settings: {}, problems: {}, dayLog: {} });
+  assert.match(st.settings.startDate, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(st.settings.newPerDay, 3);
+  // Every scheduler consumer works on the sanitized result
+  S.assignToday(st, PROBLEMS, '2026-07-12');
+  S.dueReviews(st, PROBLEMS, '2026-07-12');
+  S.streak(st, '2026-07-12');
+  S.overallStats(st, PROBLEMS);
+
+  // Null/garbage entries, missing attempts, bad dayLog rows
+  st = S.sanitizeState({
+    settings: { startDate: 'lol', newPerDay: 99, theme: 9, username: 42 },
+    problems: {
+      x: null,
+      a1: { status: 'solved', step: 99, nextReview: 'NaN-NaN-NaN' },
+      a2: { status: 'weird', attempts: 'nope', notes: 5 },
+    },
+    dayLog: { 'not-a-date': { assigned: 'x' }, '2026-07-01': { assigned: ['a1', 7, null] } },
+    lastSync: {},
+  });
+  assert.equal(st.problems.x, undefined);
+  assert.equal(st.problems.a1.step, S.REVIEW_STEPS.length - 1);
+  assert.match(st.problems.a1.nextReview, /^\d{4}-\d{2}-\d{2}$/); // resurfaces, never rots
+  assert.equal(st.problems.a2, undefined); // unseen + no content dropped
+  assert.equal(st.dayLog['not-a-date'], undefined);
+  assert.deepEqual(st.dayLog['2026-07-01'].assigned, ['a1']);
+  assert.deepEqual(st.dayLog['2026-07-01'].doneNew, []);
+  assert.equal(st.settings.username, '');
+  assert.equal(st.lastSync, null);
+  S.dueReviews(st, PROBLEMS, '2026-07-12');
+  S.streak(st, '2026-07-12');
+
+  // Future start date clamps to today
+  const future = S.addDays(S.todayISO(), 10);
+  st = S.sanitizeState({ settings: { startDate: future }, problems: {}, dayLog: {} });
+  assert.equal(st.settings.startDate, S.todayISO());
+
+  // Valid data passes through unchanged
+  const good = freshState();
+  S.recordSolve(good, 'a1', '2026-07-01', 2, 12);
+  good.problems.a1.gotcha = 'hash map';
+  const round = S.sanitizeState(JSON.parse(JSON.stringify(good)));
+  assert.equal(round.problems.a1.gotcha, 'hash map');
+  assert.equal(round.problems.a1.attempts.length, 1);
+  assert.equal(round.problems.a1.nextReview, good.problems.a1.nextReview);
+});

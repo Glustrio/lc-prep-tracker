@@ -33,21 +33,27 @@ function el(tag, attrs = {}, ...kids) {
 
 // ---------- persistence ----------
 let saveTimer = null;
+async function doSave(keepalive = false) {
+  try {
+    const r = await fetch('/api/state', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(state),
+      keepalive,
+    });
+    if (!r.ok) throw new Error('save failed');
+  } catch {
+    if (!keepalive) toast('⚠️ Could not save — is the server running?');
+  }
+}
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    try {
-      const r = await fetch('/api/state', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(state),
-      });
-      if (!r.ok) throw new Error('save failed');
-    } catch {
-      toast('⚠️ Could not save — is the server running?');
-    }
-  }, 350);
+  saveTimer = setTimeout(() => { saveTimer = null; doSave(); }, 350);
 }
+// Don't lose a rating/note typed just before the tab closes.
+window.addEventListener('pagehide', () => {
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; doSave(true); }
+});
 
 async function loadState() {
   try {
@@ -185,12 +191,14 @@ function problemCard(p, { review = false, overdueDays = 0 } = {}) {
     el('span', { class: 'small muted' }, review ? 'Rate your blind attempt: ' : 'How did it go? '),
     RATING_LABELS.map((label, r) =>
       el('button', { class: 'btn', title: RATING_HINTS[r], onclick: () => {
+        const dNow = S.todayISO(); // fresh — the render date may be stale after midnight
         const t = timers[p.id];
-        const mins = t ? Math.max(1, Math.round(timerSeconds(t) / 60)) : null;
+        const secs = t ? timerSeconds(t) : 0;
+        const mins = secs > 0 ? Math.max(1, Math.round(secs / 60)) : null;
         if (t?.iv) clearInterval(t.iv);
         delete timers[p.id];
-        if (review) S.recordReview(state, p.id, dateISO, r, mins);
-        else S.recordSolve(state, p.id, dateISO, r, mins);
+        if (review) S.recordReview(state, p.id, dNow, r, mins);
+        else S.recordSolve(state, p.id, dNow, r, mins);
         save();
         render();
         const ent = state.problems[p.id];
@@ -238,7 +246,8 @@ function today() {
     }
   }
 
-  root.append(el('h2', {}, 'New problems', ' ', el('span', { class: 'sub' }, `${log.doneNew.length}/${log.assigned.length || state.settings.newPerDay}`)));
+  const doneAssigned = log.assigned.filter(id => log.doneNew.includes(id)).length;
+  root.append(el('h2', {}, 'New problems', ' ', el('span', { class: 'sub' }, `${doneAssigned}/${log.assigned.length || state.settings.newPerDay}`)));
   if (log.assigned.length === 0) {
     root.append(el('div', { class: 'empty' }, '🎉 Roadmap complete! Switch Settings → problem list to “All NeetCode problems” for more, or keep grinding reviews.'));
   } else {
@@ -250,7 +259,7 @@ function today() {
     if (allDone) {
       root.append(el('div', { class: 'prob-body' },
         el('span', { class: 'done-msg' }, `✓ Daily quota done.`),
-        el('button', { class: 'btn', onclick: () => { S.pullExtra(state, PROBLEMS, d); save(); render(); } }, '+1 extra problem')));
+        el('button', { class: 'btn', onclick: () => { S.pullExtra(state, PROBLEMS, S.todayISO()); save(); render(); } }, '+1 extra problem')));
     }
   }
   return root;
@@ -522,7 +531,12 @@ function settings() {
       selectField('Problem list', s.listMode, [['core', 'NeetCode 150 (core)'], ['all', 'All NeetCode problems (420)']], v => { s.listMode = v; }),
       selectField('Theme', s.theme, [['auto', 'Auto (system)'], ['light', 'Light'], ['dark', 'Dark']], v => { s.theme = v; }),
       el('label', { class: 'field' }, el('span', {}, 'Start date (day 1)'),
-        el('input', { type: 'date', value: s.startDate, onchange: (e) => { if (e.target.value) { s.startDate = e.target.value; save(); render(); } } })),
+        el('input', { type: 'date', value: s.startDate, max: S.todayISO(), onchange: (e) => {
+          const v = e.target.value;
+          if (!v) return;
+          if (v > S.todayISO()) { toast('Start date can’t be in the future'); render(); return; }
+          s.startDate = v; save(); render();
+        } })),
     ));
   root.append(planCard);
 
@@ -542,7 +556,7 @@ function settings() {
         try {
           const parsed = JSON.parse(await f.text());
           if (!parsed || typeof parsed !== 'object' || !parsed.settings || !parsed.problems || !parsed.dayLog) throw new Error('not a valid backup');
-          state = parsed;
+          state = S.sanitizeState(parsed);
           save(); render();
           toast('Backup imported');
         } catch (err) { toast(`Import failed: ${err.message}`); }
@@ -570,12 +584,16 @@ window.addEventListener('hashchange', () => {
 });
 
 (async function boot() {
-  state = await loadState();
-  if (!state) {
-    state = S.defaultState();
-    save();
-  }
+  const raw = await loadState();
+  state = raw ? S.sanitizeState(raw) : S.defaultState();
+  if (!raw) save();
   const h = location.hash.slice(1);
   if (VIEWS[h]) tab = h;
   render();
+
+  // Re-render when the calendar day changes so Today doesn't go stale overnight.
+  let renderedDay = S.todayISO();
+  setInterval(() => {
+    if (S.todayISO() !== renderedDay) { renderedDay = S.todayISO(); render(); }
+  }, 60_000);
 })();

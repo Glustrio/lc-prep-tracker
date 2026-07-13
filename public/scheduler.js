@@ -51,6 +51,64 @@ export function defaultState() {
   };
 }
 
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+function asDate(v, fallback) {
+  return typeof v === 'string' && DATE_RE.test(v) ? v : fallback;
+}
+
+// Normalize untrusted state (imported backups, old versions, hand-edited
+// files) into a shape every view can safely render. Never throws.
+export function sanitizeState(raw) {
+  const d = defaultState();
+  if (!raw || typeof raw !== 'object') return d;
+  const s = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
+  d.settings.startDate = asDate(s.startDate, d.settings.startDate);
+  if (d.settings.startDate > todayISO()) d.settings.startDate = todayISO();
+  d.settings.newPerDay = s.newPerDay === 2 ? 2 : 3;
+  d.settings.reviewEvery = [2, 3, 4].includes(s.reviewEvery) ? s.reviewEvery : 3;
+  d.settings.listMode = s.listMode === 'all' ? 'all' : 'core';
+  d.settings.username = typeof s.username === 'string' ? s.username.slice(0, 40) : '';
+  d.settings.theme = ['light', 'dark'].includes(s.theme) ? s.theme : 'auto';
+
+  const probs = raw.problems && typeof raw.problems === 'object' ? raw.problems : {};
+  for (const [id, e] of Object.entries(probs)) {
+    if (!e || typeof e !== 'object') continue;
+    const ent = {
+      status: ['solved', 'mastered'].includes(e.status) ? e.status : 'unseen',
+      step: Math.min(REVIEW_STEPS.length - 1, Math.max(0, Number.isInteger(e.step) ? e.step : 0)),
+      nextReview: asDate(e.nextReview, null),
+      lastSolved: asDate(e.lastSolved, null),
+      attempts: Array.isArray(e.attempts)
+        ? e.attempts
+          .filter(a => a && typeof a === 'object' && DATE_RE.test(a.date || ''))
+          .map(a => ({
+            date: a.date,
+            rating: [0, 1, 2, 3].includes(a.rating) ? a.rating : RATINGS.GOOD,
+            blind: !!a.blind,
+            minutes: Number.isFinite(a.minutes) ? a.minutes : null,
+            ...(a.synced ? { synced: true } : {}),
+          }))
+        : [],
+      notes: typeof e.notes === 'string' ? e.notes : '',
+      gotcha: typeof e.gotcha === 'string' ? e.gotcha : '',
+    };
+    // A solved problem with a lost/garbled review date resurfaces today
+    // instead of silently never coming back.
+    if (ent.status !== 'unseen' && !ent.nextReview) ent.nextReview = todayISO();
+    if (ent.status === 'unseen' && !ent.attempts.length && !ent.notes && !ent.gotcha) continue;
+    d.problems[id] = ent;
+  }
+
+  const logs = raw.dayLog && typeof raw.dayLog === 'object' ? raw.dayLog : {};
+  for (const [date, l] of Object.entries(logs)) {
+    if (!DATE_RE.test(date) || !l || typeof l !== 'object') continue;
+    const ids = (x) => Array.isArray(x) ? x.filter(v => typeof v === 'string') : [];
+    d.dayLog[date] = { assigned: ids(l.assigned), doneNew: ids(l.doneNew), doneReviews: ids(l.doneReviews) };
+  }
+  d.lastSync = typeof raw.lastSync === 'string' ? raw.lastSync : null;
+  return d;
+}
+
 export function problemEntry(state, id) {
   if (!state.problems[id]) {
     state.problems[id] = {
@@ -95,17 +153,16 @@ export function assignToday(state, problems, dateISO) {
       return !e || e.status === 'unseen' || log.doneNew.includes(id);
     });
   }
-  const want = Math.max(0, (state.settings.newPerDay || 3) - log.assigned.length);
-  if (want > 0) {
+  const quota = state.settings.newPerDay || 3;
+  if (log.assigned.length < quota) {
     const taken = new Set(log.assigned);
     for (const p of activeProblems(state, problems)) {
-      if (taken.size - log.assigned.length + log.assigned.length >= state.settings.newPerDay) break;
+      if (log.assigned.length >= quota) break;
       const e = state.problems[p.id];
       if (e && e.status !== 'unseen') continue;
       if (taken.has(p.id)) continue;
       log.assigned.push(p.id);
       taken.add(p.id);
-      if (log.assigned.length >= state.settings.newPerDay) break;
     }
   }
   return log;
@@ -158,9 +215,9 @@ export function recordSolve(state, id, dateISO, rating, minutes) {
   e.attempts.push({ date: dateISO, rating, blind: false, minutes: minutes ?? null });
   e.status = 'solved';
   e.lastSolved = dateISO;
-  // Struggled/failed first attempts come back sooner.
-  e.step = 0;
-  const first = rating <= RATINGS.HARD ? 2 : REVIEW_STEPS[0];
+  // Struggled/failed first attempts come back sooner; trivial ones start higher.
+  e.step = rating === RATINGS.EASY ? 1 : 0;
+  const first = rating <= RATINGS.HARD ? 2 : REVIEW_STEPS[e.step];
   e.nextReview = addDays(dateISO, first);
   const log = state.dayLog[dateISO] || (state.dayLog[dateISO] = { assigned: [], doneNew: [], doneReviews: [] });
   if (!log.doneNew.includes(id)) log.doneNew.push(id);
@@ -170,6 +227,7 @@ export function recordSolve(state, id, dateISO, rating, minutes) {
 // Record a blind review attempt; advances or resets the interval ladder.
 export function recordReview(state, id, dateISO, rating, minutes) {
   const e = problemEntry(state, id);
+  e.step = Math.min(REVIEW_STEPS.length - 1, Math.max(0, Number.isInteger(e.step) ? e.step : 0));
   e.attempts.push({ date: dateISO, rating, blind: true, minutes: minutes ?? null });
   e.lastSolved = dateISO;
   if (rating === RATINGS.AGAIN) {

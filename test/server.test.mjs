@@ -134,3 +134,14 @@ test('unknown API routes 404/405 cleanly', async () => {
   assert.equal((await fetch(`${BASE}/api/nope`)).status, 404);
   assert.equal((await fetch(`${BASE}/`, { method: 'DELETE' })).status, 405);
 });
+
+test('rejects localhost Origin without the app port (default-port hole)', async () => {
+  for (const origin of ['http://localhost', 'http://127.0.0.1', 'http://localhost:8080']) {
+    const r = await fetch(`${BASE}/api/state`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: VALID_STATE,
+    });
+    assert.equal(r.status, 403, origin);
+  }
+});

@@ -67,8 +67,12 @@ function sendJSON(res, code, obj) {
 }
 
 function hostAllowed(req) {
-  const host = (req.headers.host || '').split(':')[0].toLowerCase();
-  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  try {
+    const { hostname } = new URL(`http://${req.headers.host || ''}`);
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+  } catch {
+    return false;
+  }
 }
 
 function originAllowed(req) {
@@ -76,8 +80,9 @@ function originAllowed(req) {
   if (!origin) return true; // same-origin fetches and curl omit it
   try {
     const u = new URL(origin);
-    return (u.hostname === 'localhost' || u.hostname === '127.0.0.1') &&
-      (u.port === String(PORT) || u.port === '');
+    // Pin to this app's exact origin — a server on another local port (or the
+    // default port) must not be able to mutate state.
+    return (u.hostname === 'localhost' || u.hostname === '127.0.0.1') && u.port === String(PORT);
   } catch {
     return false;
   }
