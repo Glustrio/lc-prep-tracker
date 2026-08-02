@@ -19,16 +19,24 @@ Keep it running in a terminal tab, or start it on demand; your progress lives in
 - **2–3 new problems per day** (configurable), strictly in NeetCode roadmap order:
   Arrays & Hashing → Two Pointers → Sliding Window → Stack → … → Bit Manipulation.
   Uses the NeetCode 150 by default; switch to all 420 NeetCode problems in Settings.
-- **Blind reviews on a spaced-repetition ladder** (3 → 7 → 14 → 30 → 60 days).
-  Every 3rd day is a Review Day. Review cards hide your notes and the solution
-  link until you reveal them — you re-solve from scratch and rate yourself
-  (Failed / Struggled / Solved / Easy). Ratings drive the schedule; clearing the
-  top rung marks a problem **Mastered**.
+- **Blind reviews on a customizable spaced-repetition ladder** (default
+  3 → 7 → 30 days, editable in Settings). Every 3rd day is a Review Day
+  (also customizable). Review cards hide your notes and the solution link
+  until you reveal them — you re-solve from scratch and rate yourself:
+  **Didn't solve it myself** (resets to the first step), **Struggled**
+  (re-reviews at the same step), or **Solved it myself** (advances).
+  Clearing the top rung marks a problem **Mastered**.
 - **Per-problem timer, notes, and a one-line "gotcha"** field (the pattern/trick
   you'll actually remember).
 - **LeetCode sync**: enter your username in Settings and it pulls your 20 most
   recent accepted submissions from LeetCode's public GraphQL API and marks
   matching roadmap problems solved. Username only — no login, no cookies.
+- **NeetCode sync**: paste the `owner/repo` of your NeetCode "push to GitHub"
+  repo (a NeetCode account feature) and it matches solved problems by exact
+  folder name via GitHub's public API — no login, no tokens. NeetCode has no
+  public progress API, so this only catches problems whose NeetCode-internal
+  slug happens to match LeetCode's slug (roughly 60% in practice); the rest
+  can be marked solved by hand.
 - **Direct links** to each problem on LeetCode and its free NeetCode video solution.
 - **Stats**: streak, progress by topic/difficulty, 14-day review forecast.
 - **Resources tab**: curated free interview-prep resources (system design,
@@ -64,7 +72,9 @@ forecasts) and the server's API + security behavior.
   no eval); all user text is rendered as text nodes, never HTML.
 - Static serving is confined to `public/` with path-traversal protection.
 - The LeetCode proxy sends one fixed query; the only client input is a
-  regex-validated username. No arbitrary URLs are ever fetched.
+  regex-validated username. The NeetCode/GitHub proxy is the same pattern:
+  a fixed `api.github.com` URL template with a regex-validated `owner/repo`.
+  No arbitrary URLs are ever fetched.
 - State writes are size-capped, structure-checked, and atomic (tmp + rename)
   with a rotating backup.
 - Zero npm dependencies — nothing to supply-chain-attack, nothing to update.
