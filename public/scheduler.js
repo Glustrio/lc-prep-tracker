@@ -1,8 +1,14 @@
 // Scheduling engine: daily new-problem picks + spaced-repetition blind reviews.
 // Pure functions over the state object; used by the browser app and node tests.
 
-export const REVIEW_STEPS = [3, 7, 14, 30, 60]; // days until next blind review, by step
+export const REVIEW_STEPS = [3, 7, 30]; // days until next blind review, by step; also the default for settings.reviewSteps
 export const RATINGS = { AGAIN: 0, HARD: 1, GOOD: 2, EASY: 3 };
+
+// Active ladder for a state: settings.reviewSteps if valid, else the default.
+export function reviewSteps(state) {
+  const r = state.settings?.reviewSteps;
+  return Array.isArray(r) && r.length === REVIEW_STEPS.length && r.every(Number.isInteger) ? r : REVIEW_STEPS;
+}
 
 // ---- date helpers (local-time ISO dates, YYYY-MM-DD) ----
 
@@ -44,11 +50,14 @@ export function defaultState() {
       listMode: 'core',    // 'core' (NeetCode 150) or 'all'
       username: '',
       theme: 'auto',
+      reviewSteps: REVIEW_STEPS.slice(),   // [first, second, mastery] days — customizable
+      neetcodeRepo: '',    // "owner/repo" for NeetCode's GitHub-sync feature
     },
     problems: {},          // id -> { status, step, nextReview, lastSolved, attempts:[], notes, gotcha }
     dayLog: {},            // dateISO -> { assigned:[ids], doneNew:[ids], doneReviews:[ids] }
     custom: [],            // user-added problems: { id, num, title, slug, topic, difficulty, core:false, custom:true }
     lastSync: null,
+    lastNeetcodeSync: null,
   };
 }
 
@@ -70,6 +79,11 @@ export function sanitizeState(raw) {
   d.settings.listMode = s.listMode === 'all' ? 'all' : 'core';
   d.settings.username = typeof s.username === 'string' ? s.username.slice(0, 40) : '';
   d.settings.theme = ['light', 'dark'].includes(s.theme) ? s.theme : 'auto';
+  d.settings.reviewSteps = Array.isArray(s.reviewSteps) && s.reviewSteps.length === REVIEW_STEPS.length &&
+    s.reviewSteps.every((v, i) => Number.isInteger(v) && v >= 1 && v <= 180 && (i === 0 || v > s.reviewSteps[i - 1]))
+    ? s.reviewSteps.slice() : REVIEW_STEPS.slice();
+  const GITHUB_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
+  d.settings.neetcodeRepo = typeof s.neetcodeRepo === 'string' && GITHUB_REPO_RE.test(s.neetcodeRepo) ? s.neetcodeRepo : '';
 
   const probs = raw.problems && typeof raw.problems === 'object' ? raw.problems : {};
   for (const [id, e] of Object.entries(probs)) {
@@ -87,7 +101,7 @@ export function sanitizeState(raw) {
             rating: [0, 1, 2, 3].includes(a.rating) ? a.rating : RATINGS.GOOD,
             blind: !!a.blind,
             minutes: Number.isFinite(a.minutes) ? a.minutes : null,
-            ...(a.synced ? { synced: true } : {}),
+            ...(a.synced ? { synced: true, source: a.source === 'neetcode' ? 'neetcode' : 'leetcode' } : {}),
           }))
         : [],
       notes: typeof e.notes === 'string' ? e.notes : '',
@@ -129,6 +143,7 @@ export function sanitizeState(raw) {
   }
 
   d.lastSync = typeof raw.lastSync === 'string' ? raw.lastSync : null;
+  d.lastNeetcodeSync = typeof raw.lastNeetcodeSync === 'string' ? raw.lastNeetcodeSync : null;
   return d;
 }
 
@@ -248,37 +263,40 @@ export function upcomingReviews(state, problems, dateISO, horizonDays) {
 
 // Record a first (non-review) solve of a new problem.
 export function recordSolve(state, id, dateISO, rating, minutes) {
+  const steps = reviewSteps(state);
   const e = problemEntry(state, id);
   e.attempts.push({ date: dateISO, rating, blind: false, minutes: minutes ?? null });
   e.status = 'solved';
   e.lastSolved = dateISO;
   // Struggled/failed first attempts come back sooner; trivial ones start higher.
   e.step = rating === RATINGS.EASY ? 1 : 0;
-  const first = rating <= RATINGS.HARD ? 2 : REVIEW_STEPS[e.step];
+  const first = rating <= RATINGS.HARD ? 2 : steps[e.step];
   e.nextReview = addDays(dateISO, first);
   const log = state.dayLog[dateISO] || (state.dayLog[dateISO] = { assigned: [], doneNew: [], doneReviews: [] });
   if (!log.doneNew.includes(id)) log.doneNew.push(id);
   return e;
 }
 
-// Record a blind review attempt; advances or resets the interval ladder.
+// Record a blind review attempt: three outcomes on a 3-step ladder.
+//  - AGAIN ("didn't solve it myself"): reset to step 0, next review at the first tier.
+//  - HARD ("struggled"): stay at the current step, review again at that same tier.
+//  - anything else ("solved it myself"): advance one step; reaching the top masters it.
 export function recordReview(state, id, dateISO, rating, minutes) {
+  const steps = reviewSteps(state);
   const e = problemEntry(state, id);
-  e.step = Math.min(REVIEW_STEPS.length - 1, Math.max(0, Number.isInteger(e.step) ? e.step : 0));
+  e.step = Math.min(steps.length - 1, Math.max(0, Number.isInteger(e.step) ? e.step : 0));
   e.attempts.push({ date: dateISO, rating, blind: true, minutes: minutes ?? null });
   e.lastSolved = dateISO;
   if (rating === RATINGS.AGAIN) {
     e.step = 0;
     e.status = 'solved';
-    e.nextReview = addDays(dateISO, 2);
+    e.nextReview = addDays(dateISO, steps[0]);
   } else if (rating === RATINGS.HARD) {
-    // stay on the same step, slightly shorter gap
-    e.nextReview = addDays(dateISO, Math.max(2, Math.round(REVIEW_STEPS[e.step] * 0.6)));
+    e.nextReview = addDays(dateISO, steps[e.step]);
   } else {
-    const jump = rating === RATINGS.EASY ? 2 : 1;
-    e.step = Math.min(REVIEW_STEPS.length - 1, e.step + jump);
-    e.nextReview = addDays(dateISO, REVIEW_STEPS[e.step]);
-    if (e.step >= REVIEW_STEPS.length - 1) e.status = 'mastered';
+    e.step = Math.min(steps.length - 1, e.step + 1);
+    e.nextReview = addDays(dateISO, steps[e.step]);
+    if (e.step >= steps.length - 1) e.status = 'mastered';
   }
   const log = state.dayLog[dateISO] || (state.dayLog[dateISO] = { assigned: [], doneNew: [], doneReviews: [] });
   if (!log.doneReviews.includes(id)) log.doneReviews.push(id);
@@ -288,14 +306,15 @@ export function recordReview(state, id, dateISO, rating, minutes) {
 // Mark solved externally (LeetCode sync) without a self-rating. The review is
 // scheduled from today, not the (possibly months-old) submission date, so a
 // first sync doesn't bury the user in overdue reviews.
-export function recordSyncedSolve(state, id, dateISO, today = todayISO()) {
+export function recordSyncedSolve(state, id, dateISO, today = todayISO(), source = 'leetcode') {
+  const steps = reviewSteps(state);
   const e = problemEntry(state, id);
   if (e.status !== 'unseen') return e;
-  e.attempts.push({ date: dateISO, rating: RATINGS.GOOD, blind: false, minutes: null, synced: true });
+  e.attempts.push({ date: dateISO, rating: RATINGS.GOOD, blind: false, minutes: null, synced: true, source });
   e.status = 'solved';
   e.lastSolved = dateISO;
   e.step = 0;
-  e.nextReview = addDays(dateISO > today ? dateISO : today, REVIEW_STEPS[0]);
+  e.nextReview = addDays(dateISO > today ? dateISO : today, steps[0]);
   return e;
 }
 
@@ -308,7 +327,7 @@ export function restaggerOverdueSynced(state, today = todayISO()) {
   for (const e of Object.values(state.problems)) {
     if (e.status === 'solved' && e.nextReview && daysBetween(e.nextReview, today) > 10 &&
         e.attempts.length === 1 && e.attempts[0]?.synced) {
-      e.nextReview = addDays(today, REVIEW_STEPS[0] + Math.floor(i / 3));
+      e.nextReview = addDays(today, reviewSteps(state)[0] + Math.floor(i / 3));
       i++;
     }
   }

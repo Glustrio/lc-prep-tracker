@@ -73,38 +73,39 @@ test('first solve schedules review: good=3d, struggled=2d', () => {
   assert.equal(s.problems.a2.nextReview, '2026-07-03');
 });
 
-test('review ladder: good climbs 3→7→14→30→60 and masters at top', () => {
+test('review ladder: solved-it-myself climbs 3→7→30 and masters at top', () => {
   const s = freshState();
-  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.GOOD, 10);
+  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.GOOD, 10); // step 0, +3 -> 07-04
   let d = '2026-07-04';
   S.recordReview(s, 'a1', d, S.RATINGS.GOOD); // step 0->1, +7
   assert.equal(s.problems.a1.nextReview, S.addDays(d, 7));
+  assert.equal(s.problems.a1.status, 'solved');
   d = s.problems.a1.nextReview;
-  S.recordReview(s, 'a1', d, S.RATINGS.GOOD); // ->2, +14
-  assert.equal(s.problems.a1.nextReview, S.addDays(d, 14));
-  d = s.problems.a1.nextReview;
-  S.recordReview(s, 'a1', d, S.RATINGS.GOOD); // ->3, +30
-  d = s.problems.a1.nextReview;
-  S.recordReview(s, 'a1', d, S.RATINGS.GOOD); // ->4 (top), +60, mastered
+  S.recordReview(s, 'a1', d, S.RATINGS.GOOD); // step 1->2 (top), +30, mastered
   assert.equal(s.problems.a1.status, 'mastered');
-  assert.equal(s.problems.a1.nextReview, S.addDays(d, 60));
+  assert.equal(s.problems.a1.nextReview, S.addDays(d, 30));
 });
 
-test('review ratings: again resets, hard repeats sooner, easy jumps two', () => {
+test('review ratings: didn\'t-solve-it resets to step 0, struggled repeats the same tier, solved-it advances', () => {
   const s = freshState();
-  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.GOOD, 10);
-  S.recordReview(s, 'a1', '2026-07-04', S.RATINGS.GOOD); // step 1
-  S.recordReview(s, 'a1', '2026-07-11', S.RATINGS.AGAIN); // reset
+  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.GOOD, 10); // step 0, next 07-04
+  S.recordReview(s, 'a1', '2026-07-04', S.RATINGS.GOOD); // step 0->1, +7 -> 07-11
+  S.recordReview(s, 'a1', '2026-07-11', S.RATINGS.AGAIN); // didn't solve it -> reset to step 0, +3
   assert.equal(s.problems.a1.step, 0);
-  assert.equal(s.problems.a1.nextReview, '2026-07-13'); // +2
-  S.recordReview(s, 'a1', '2026-07-13', S.RATINGS.EASY); // jump 2 -> step 2, +14
-  assert.equal(s.problems.a1.step, 2);
-  assert.equal(s.problems.a1.nextReview, S.addDays('2026-07-13', 14));
+  assert.equal(s.problems.a1.nextReview, '2026-07-14');
+  S.recordReview(s, 'a1', '2026-07-14', S.RATINGS.HARD); // struggled at step 0 -> stay step 0, +3 (same tier)
+  assert.equal(s.problems.a1.step, 0);
+  assert.equal(s.problems.a1.nextReview, '2026-07-17');
+  S.recordReview(s, 'a1', '2026-07-17', S.RATINGS.GOOD); // solved it -> advance step 0->1, +7
+  assert.equal(s.problems.a1.step, 1);
+  assert.equal(s.problems.a1.nextReview, S.addDays('2026-07-17', 7));
+
   const s2 = freshState();
   S.recordSolve(s2, 'a1', '2026-07-01', S.RATINGS.GOOD, 10);
-  S.recordReview(s2, 'a1', '2026-07-04', S.RATINGS.HARD); // stay step 0, +max(2, .6*3)=2
-  assert.equal(s2.problems.a1.step, 0);
-  assert.equal(s2.problems.a1.nextReview, '2026-07-06');
+  S.recordReview(s2, 'a1', '2026-07-04', S.RATINGS.GOOD); // step 1, next 07-11
+  S.recordReview(s2, 'a1', '2026-07-11', S.RATINGS.HARD); // struggled at step 1 -> stay step 1, same-tier +7
+  assert.equal(s2.problems.a1.step, 1);
+  assert.equal(s2.problems.a1.nextReview, '2026-07-18');
 });
 
 test('dueReviews returns overdue first and only due items', () => {
@@ -312,4 +313,50 @@ test('sanitizeState accepts the widened plan ranges and rejects out-of-range', (
   s.settings.reviewEvery = 1;
   assert.equal(S.isReviewDay(s, '2026-07-01'), true);
   assert.equal(S.isReviewDay(s, '2026-07-02'), true);
+});
+
+test('reviewSteps setting customizes the ladder', () => {
+  const s = freshState();
+  s.settings.reviewSteps = [1, 4, 10];
+  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.GOOD, 10);
+  assert.equal(s.problems.a1.nextReview, '2026-07-02'); // +1
+  S.recordReview(s, 'a1', '2026-07-02', S.RATINGS.GOOD); // step 0->1, +4
+  assert.equal(s.problems.a1.nextReview, '2026-07-06');
+  S.recordReview(s, 'a1', '2026-07-06', S.RATINGS.GOOD); // step 1->2 (top), +10, mastered
+  assert.equal(s.problems.a1.status, 'mastered');
+  assert.equal(s.problems.a1.nextReview, '2026-07-16');
+});
+
+test('sanitizeState validates reviewSteps and neetcodeRepo', () => {
+  // Valid custom ladder passes through
+  let st = S.sanitizeState({ settings: { reviewSteps: [2, 5, 20] }, problems: {}, dayLog: {} });
+  assert.deepEqual(st.settings.reviewSteps, [2, 5, 20]);
+  // Wrong length, non-ascending, non-integer, and out-of-range all fall back to the default
+  for (const bad of [[3, 7], [7, 3, 30], [3, 7, 500], [3, 'x', 30], null, 'nope']) {
+    st = S.sanitizeState({ settings: { reviewSteps: bad }, problems: {}, dayLog: {} });
+    assert.deepEqual(st.settings.reviewSteps, [3, 7, 30]);
+  }
+  // neetcodeRepo: valid owner/repo passes, garbage falls back to ''
+  st = S.sanitizeState({ settings: { neetcodeRepo: 'gordonyu81306/neetcode-submissions-abc123' }, problems: {}, dayLog: {} });
+  assert.equal(st.settings.neetcodeRepo, 'gordonyu81306/neetcode-submissions-abc123');
+  for (const bad of ['../../etc', 'no-slash', 'a/b/c', '']) {
+    st = S.sanitizeState({ settings: { neetcodeRepo: bad }, problems: {}, dayLog: {} });
+    assert.equal(st.settings.neetcodeRepo, '');
+  }
+  // lastNeetcodeSync passes through strings, drops garbage
+  st = S.sanitizeState({ settings: {}, problems: {}, dayLog: {}, lastNeetcodeSync: '2026-08-01T00:00:00.000Z' });
+  assert.equal(st.lastNeetcodeSync, '2026-08-01T00:00:00.000Z');
+  st = S.sanitizeState({ settings: {}, problems: {}, dayLog: {}, lastNeetcodeSync: {} });
+  assert.equal(st.lastNeetcodeSync, null);
+});
+
+test('recordSyncedSolve tags source (leetcode default, neetcode explicit)', () => {
+  const s = freshState();
+  S.recordSyncedSolve(s, 'a1', '2026-07-10', '2026-07-10');
+  assert.equal(s.problems.a1.attempts[0].source, 'leetcode');
+  S.recordSyncedSolve(s, 'a2', '2026-07-10', '2026-07-10', 'neetcode');
+  assert.equal(s.problems.a2.attempts[0].source, 'neetcode');
+  // sanitizeState round-trips the source tag
+  const round = S.sanitizeState(JSON.parse(JSON.stringify(s)));
+  assert.equal(round.problems.a2.attempts[0].source, 'neetcode');
 });
