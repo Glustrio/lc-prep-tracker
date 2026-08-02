@@ -95,6 +95,19 @@ const RATING_HINTS = [
   'Instant — no hesitation',
 ];
 
+// Blind reviews only ever produce these three outcomes (see scheduler.js recordReview).
+const REVIEW_OUTCOMES = [
+  { rating: S.RATINGS.AGAIN, label: 'Didn’t solve it myself', hint: 'Needed the solution or notes — resets to the first review step' },
+  { rating: S.RATINGS.HARD, label: 'Struggled', hint: 'Solved it, but shaky — you’ll see this one again at the same interval' },
+  { rating: S.RATINGS.GOOD, label: 'Solved it myself', hint: 'Clean solve — advances to the next interval' },
+];
+
+function attemptRatingLabel(a) {
+  if (!a.blind) return RATING_LABELS[a.rating] ?? 'Solved';
+  const outcome = REVIEW_OUTCOMES.find(o => o.rating === a.rating);
+  return outcome ? outcome.label : 'Solved it myself'; // defensive: old EASY-rated reviews read as a clean solve
+}
+
 function lcUrl(p) { return `https://leetcode.com/problems/${p.slug}/`; }
 function videoUrl(p) { return p.video ? `https://www.youtube.com/watch?v=${p.video}` : null; }
 function diffBadge(p) { return el('span', { class: 'badge ' + p.difficulty.toLowerCase() }, p.difficulty); }
@@ -186,7 +199,7 @@ function problemCard(p, { review = false, overdueDays = 0 } = {}) {
   );
   if (review) {
     const revealBtn = el('button', { class: 'btn', onclick: () => {
-      hidden.replaceChildren(helpBits, el('div', { class: 'reveal-note' }, 'Revealed — if you needed it, rate yourself “Failed” or “Struggled”.'));
+      hidden.replaceChildren(helpBits, el('div', { class: 'reveal-note' }, 'Revealed — if you needed it, rate yourself honestly: “Didn’t solve it myself.”'));
     } }, 'Reveal solution & notes');
     hidden.append(el('span', { class: 'reveal-note' }, 'Blind review — solve it before peeking. '), revealBtn);
   } else {
@@ -194,18 +207,19 @@ function problemCard(p, { review = false, overdueDays = 0 } = {}) {
   }
   body.append(hidden);
 
+  const outcomes = review ? REVIEW_OUTCOMES : RATING_LABELS.map((label, r) => ({ rating: r, label, hint: RATING_HINTS[r] }));
   const ratingRow = el('div', { class: 'rating-row' },
     el('span', { class: 'small muted' }, review ? 'Rate your blind attempt: ' : 'How did it go? '),
-    RATING_LABELS.map((label, r) =>
-      el('button', { class: 'btn', title: RATING_HINTS[r], onclick: () => {
+    outcomes.map(({ rating, label, hint }) =>
+      el('button', { class: 'btn', title: hint, onclick: () => {
         const dNow = S.todayISO(); // fresh — the render date may be stale after midnight
         const t = timers[p.id];
         const secs = t ? timerSeconds(t) : 0;
         const mins = secs > 0 ? Math.max(1, Math.round(secs / 60)) : null;
         if (t?.iv) clearInterval(t.iv);
         delete timers[p.id];
-        if (review) S.recordReview(state, p.id, dNow, r, mins);
-        else S.recordSolve(state, p.id, dNow, r, mins);
+        if (review) S.recordReview(state, p.id, dNow, rating, mins);
+        else S.recordSolve(state, p.id, dNow, rating, mins);
         save();
         render();
         const ent = state.problems[p.id];
@@ -436,8 +450,8 @@ function openDetail(p, promptGotcha = false) {
       e.attempts.slice().reverse().map(a =>
         el('div', { class: 'attempt-row' },
           el('span', { style: 'min-width:80px' }, fmtDate(a.date)),
-          el('span', {}, a.blind ? '🕶 blind review' : (a.synced ? '⇄ synced' : 'first solve')),
-          el('span', {}, RATING_LABELS[a.rating]),
+          el('span', {}, a.blind ? '🕶 blind review' : (a.synced ? `⇄ synced (${a.source === 'neetcode' ? 'NeetCode' : 'LeetCode'})` : 'first solve')),
+          el('span', {}, attemptRatingLabel(a)),
           a.minutes ? el('span', { class: 'muted' }, `${a.minutes} min`) : null)),
       el('div', { class: 'prob-body' },
         e.status === 'unseen'
@@ -669,6 +683,47 @@ function settings() {
   syncCard.append(el('div', { style: 'margin-top:10px' }, userInput, syncBtn), syncStatus);
   root.append(syncCard);
 
+  const neetcodeCard = el('div', { class: 'card', style: 'margin-top:14px' },
+    el('h3', { style: 'margin-top:0' }, 'NeetCode sync (via GitHub)'),
+    el('div', { class: 'sub' },
+      'NeetCode has no public sync API, so this reads your NeetCode “push to GitHub” repo instead — public repo, no login. ' +
+      'Matching is exact folder-name only: NeetCode uses its own internal names for many problems, so not everything will ' +
+      'auto-match. Mark the rest solved by hand.'));
+  const repoInput = el('input', { type: 'text', placeholder: 'owner/repo', value: s.neetcodeRepo, style: 'margin-right:8px',
+    oninput: (e) => { s.neetcodeRepo = e.target.value.trim(); save(); } });
+  const ncStatus = el('div', { class: 'sync-status muted' },
+    state.lastNeetcodeSync ? `Last synced ${new Date(state.lastNeetcodeSync).toLocaleString()}` : 'Never synced.');
+  const ncBtn = el('button', { class: 'btn primary', onclick: async () => {
+    if (!s.neetcodeRepo) return toast('Enter your NeetCode GitHub repo first, as owner/repo');
+    ncBtn.disabled = true; ncStatus.textContent = 'Syncing…';
+    try {
+      const r = await fetch('/api/neetcode-sync', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo: s.neetcodeRepo }) });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || 'sync failed');
+      const folders = j.folders || [];
+      let marked = 0;
+      for (const slug of folders) {
+        const p = bySlug.get(slug);
+        if (p && (!state.problems[p.id] || state.problems[p.id].status === 'unseen')) {
+          S.recordSyncedSolve(state, p.id, S.todayISO(), S.todayISO(), 'neetcode');
+          marked++;
+        }
+      }
+      state.lastNeetcodeSync = new Date().toISOString();
+      save();
+      ncStatus.textContent = `Found ${folders.length} folder${folders.length === 1 ? '' : 's'} in your NeetCode repo — ` +
+        `${marked} matched and marked solved (exact folder-name match only).`;
+      toast(marked ? `⇄ Marked ${marked} problem${marked === 1 ? '' : 's'} from NeetCode` : '⇄ Sync complete — nothing new matched');
+    } catch (err) {
+      ncStatus.textContent = `Sync failed: ${err.message}`;
+    } finally {
+      ncBtn.disabled = false;
+    }
+  } }, 'Sync now');
+  neetcodeCard.append(el('div', { style: 'margin-top:10px' }, repoInput, ncBtn), ncStatus);
+  root.append(neetcodeCard);
+
   const planCard = el('div', { class: 'card', style: 'margin-top:14px' },
     el('h3', { style: 'margin-top:0' }, 'Study plan'),
     el('div', { class: 'settings-grid' },
@@ -690,6 +745,16 @@ function settings() {
         } })),
     ));
   root.append(planCard);
+
+  const ladderCard = el('div', { class: 'card', style: 'margin-top:14px' },
+    el('h3', { style: 'margin-top:0' }, 'Review ladder'),
+    el('div', { class: 'sub' }, 'Days until your next blind review after each successful pass. Each step must be greater than the one before it.'),
+    el('div', { class: 'settings-grid' },
+      reviewStepField('First review (after solving)', 0),
+      reviewStepField('Second review', 1),
+      reviewStepField('Mastery review', 2),
+    ));
+  root.append(ladderCard);
 
   const dataCard = el('div', { class: 'card', style: 'margin-top:14px' },
     el('h3', { style: 'margin-top:0' }, 'Your data'),
@@ -727,6 +792,21 @@ function settings() {
     return el('label', { class: 'field' }, el('span', {}, label),
       el('select', { onchange: (e) => { onSet(e.target.value); save(); render(); } },
         opts.map(([v, l]) => el('option', { value: v, selected: String(cur) === String(v) }, l))));
+  }
+
+  function reviewStepField(label, i) {
+    return el('label', { class: 'field' }, el('span', {}, label),
+      el('input', { type: 'number', min: 1, max: 180, value: s.reviewSteps[i], onchange: (e) => {
+        const v = Number(e.target.value);
+        if (!Number.isInteger(v) || v < 1 || v > 180) { toast('Enter a whole number of days, 1–180'); render(); return; }
+        const steps = s.reviewSteps.slice();
+        steps[i] = v;
+        for (let k = 1; k < steps.length; k++) {
+          if (steps[k] <= steps[k - 1]) { toast('Each step must be greater than the one before it'); render(); return; }
+        }
+        s.reviewSteps = steps;
+        save(); render();
+      } }));
   }
 }
 
