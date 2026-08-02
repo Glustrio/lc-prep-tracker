@@ -159,3 +159,13 @@ test('problem-info validates slug format', async () => {
     assert.equal(r.status, 400, `slug ${JSON.stringify(slug)}`);
   }
 });
+
+test('neetcode-sync validates repo format', async () => {
+  for (const repo of ['../../etc', 'a b', 'x'.repeat(50) + '/y', '', 'owner', 'owner/', '/repo', 'owner//repo', 'owner/repo;rm']) {
+    const r = await fetch(`${BASE}/api/neetcode-sync`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo }),
+    });
+    assert.equal(r.status, 400, `repo ${JSON.stringify(repo)}`);
+  }
+});

@@ -152,6 +152,44 @@ const LC_QUESTION_QUERY = `query q($slug: String!) {
   }
 }`;
 
+// NeetCode has no public sync API, so this reads a user's own public
+// "push to GitHub" repo instead (a NeetCode feature). owner/repo is the
+// only user input and it's baked into a fixed api.github.com URL template
+// after regex validation — no SSRF surface, no credentials.
+const GITHUB_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
+
+async function githubJSON(url) {
+  const resp = await fetch(url, {
+    headers: {
+      'Accept': 'application/vnd.github+json',
+      'User-Agent': 'leetcode-prep-tracker (local personal app)',
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!resp.ok) {
+    const err = new Error(resp.status === 404 ? 'repo not found or private' : `GitHub responded ${resp.status}`);
+    err.status = resp.status;
+    throw err;
+  }
+  return resp.json();
+}
+
+// NeetCode's GitHub sync lays out solutions as <topic>/<neetcode-slug>/submission-N.ext.
+// We only need the neetcode-slug (second path segment) of every such folder; matching
+// it against our LeetCode-slug-based problem list happens client-side, exact-match only.
+async function neetcodeGithubFolders(repo) {
+  const repoInfo = await githubJSON(`https://api.github.com/repos/${repo}`);
+  const branch = repoInfo.default_branch || 'main';
+  const tree = await githubJSON(`https://api.github.com/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
+  const folders = new Set();
+  for (const entry of tree.tree || []) {
+    if (entry.type !== 'tree') continue;
+    const parts = entry.path.split('/');
+    if (parts.length === 2) folders.add(parts[1]);
+  }
+  return [...folders];
+}
+
 async function leetcodeGraphQL(query, variables) {
   const resp = await fetch('https://leetcode.com/graphql/', {
     method: 'POST',
@@ -260,6 +298,23 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 200, { question: data.question });
       } catch (e) {
         return sendJSON(res, 502, { error: e.message });
+      }
+    }
+
+    if (req.method === 'POST' && p === '/api/neetcode-sync') {
+      let parsed;
+      try {
+        parsed = JSON.parse(await readBody(req, 4096));
+      } catch {
+        return sendJSON(res, 400, { error: 'invalid JSON' });
+      }
+      const repo = String(parsed.repo || '');
+      if (!GITHUB_REPO_RE.test(repo)) return sendJSON(res, 400, { error: 'invalid repo — use owner/repo' });
+      try {
+        const folders = await neetcodeGithubFolders(repo);
+        return sendJSON(res, 200, { folders });
+      } catch (e) {
+        return sendJSON(res, e.status === 404 ? 404 : 502, { error: e.message });
       }
     }
 
