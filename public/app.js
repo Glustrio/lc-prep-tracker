@@ -102,12 +102,6 @@ const REVIEW_OUTCOMES = [
   { rating: S.RATINGS.GOOD, label: 'Solved it myself', hint: 'Clean solve — advances to the next interval' },
 ];
 
-function attemptRatingLabel(a) {
-  if (!a.blind) return RATING_LABELS[a.rating] ?? 'Solved';
-  const outcome = REVIEW_OUTCOMES.find(o => o.rating === a.rating);
-  return outcome ? outcome.label : 'Solved it myself'; // defensive: old EASY-rated reviews read as a clean solve
-}
-
 function lcUrl(p) { return `https://leetcode.com/problems/${p.slug}/`; }
 function videoUrl(p) { return p.video ? `https://www.youtube.com/watch?v=${p.video}` : null; }
 function diffBadge(p) { return el('span', { class: 'badge ' + p.difficulty.toLowerCase() }, p.difficulty); }
@@ -447,12 +441,21 @@ function openDetail(p, promptGotcha = false) {
       el('h3', {}, 'Notes'),
       notesInput,
       e.attempts.length ? el('h3', {}, 'History') : null,
-      e.attempts.slice().reverse().map(a =>
+      e.attempts.map((a, i) => ({ a, i })).reverse().map(({ a, i }) =>
         el('div', { class: 'attempt-row' },
           el('span', { style: 'min-width:80px' }, fmtDate(a.date)),
           el('span', {}, a.blind ? '🕶 blind review' : (a.synced ? `⇄ synced (${a.source === 'neetcode' ? 'NeetCode' : 'LeetCode'})` : 'first solve')),
-          el('span', {}, attemptRatingLabel(a)),
-          a.minutes ? el('span', { class: 'muted' }, `${a.minutes} min`) : null)),
+          el('select', { onchange: (ev) => {
+            S.editAttempt(state, p.id, i, Number(ev.target.value));
+            save(); render(); openDetail(p);
+          } }, (a.blind ? REVIEW_OUTCOMES : RATING_LABELS.map((label, r) => ({ rating: r, label })))
+            .map(o => el('option', { value: o.rating, selected: o.rating === a.rating }, o.label))),
+          a.minutes ? el('span', { class: 'muted' }, `${a.minutes} min`) : null,
+          el('button', { class: 'btn ghost', onclick: () => {
+            if (!confirm('Delete this attempt? The schedule will be recalculated from what remains.')) return;
+            S.deleteAttempt(state, p.id, i, S.todayISO());
+            save(); render(); openDetail(p);
+          } }, 'Delete'))),
       el('div', { class: 'prob-body' },
         e.status === 'unseen'
           ? el('button', { class: 'btn primary', onclick: () => { S.recordSolve(state, p.id, S.todayISO(), 2, null); save(); modal.close(); render(); } }, 'Mark solved today')
@@ -468,7 +471,7 @@ function openDetail(p, promptGotcha = false) {
           : null,
         el('button', { class: 'btn', onclick: () => modal.close() }, 'Close')),
     ));
-  modal.showModal();
+  if (!modal.open) modal.showModal();
   if (promptGotcha) gotchaInput.focus();
 }
 
