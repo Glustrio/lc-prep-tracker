@@ -318,6 +318,75 @@ export function recordSyncedSolve(state, id, dateISO, today = todayISO(), source
   return e;
 }
 
+// Recompute status/step/nextReview by replaying a problem's attempts from
+// scratch, in order. This is the single source of truth for deriving
+// schedule state from history — editAttempt/deleteAttempt are thin
+// wrappers around it, so the schedule can never drift from what the
+// history actually says.
+export function recalcFromAttempts(state, id) {
+  const steps = reviewSteps(state);
+  const e = problemEntry(state, id);
+  if (!e.attempts.length) {
+    e.status = 'unseen';
+    e.step = 0;
+    e.nextReview = null;
+    e.lastSolved = null;
+    return e;
+  }
+  let step = 0;
+  let status = 'solved';
+  let nextReview = null;
+  for (const a of e.attempts) {
+    if (!a.blind) {
+      step = a.rating === RATINGS.EASY ? 1 : 0;
+      const first = a.rating <= RATINGS.HARD ? 2 : steps[step];
+      nextReview = addDays(a.date, first);
+      status = 'solved';
+    } else if (a.rating === RATINGS.AGAIN) {
+      step = 0;
+      status = 'solved';
+      nextReview = addDays(a.date, steps[0]);
+    } else if (a.rating === RATINGS.HARD) {
+      nextReview = addDays(a.date, steps[step]);
+    } else {
+      step = Math.min(steps.length - 1, step + 1);
+      nextReview = addDays(a.date, steps[step]);
+      status = step >= steps.length - 1 ? 'mastered' : 'solved';
+    }
+  }
+  e.step = step;
+  e.status = status;
+  e.nextReview = nextReview;
+  e.lastSolved = e.attempts[e.attempts.length - 1].date;
+  return e;
+}
+
+// Edit an attempt's rating in place (fixes a misclick), then recalculate.
+export function editAttempt(state, id, index, rating) {
+  const e = problemEntry(state, id);
+  if (!e.attempts[index]) return e;
+  e.attempts[index] = { ...e.attempts[index], rating };
+  return recalcFromAttempts(state, id);
+}
+
+// Delete an attempt, then recalculate. If it was logged today, also drop
+// it from today's day-log so the "done today" UI and quota count stay
+// accurate. Attempts from earlier days leave dayLog untouched.
+export function deleteAttempt(state, id, index, today = todayISO()) {
+  const e = problemEntry(state, id);
+  const removed = e.attempts[index];
+  if (!removed) return e;
+  e.attempts.splice(index, 1);
+  if (removed.date === today) {
+    const log = state.dayLog[today];
+    if (log) {
+      const bucket = removed.blind ? 'doneReviews' : 'doneNew';
+      log[bucket] = log[bucket].filter(x => x !== id);
+    }
+  }
+  return recalcFromAttempts(state, id);
+}
+
 // One-time repair for states created before recordSyncedSolve scheduled from
 // today: spread never-reviewed synced solves that are long overdue across the
 // coming days (~3 per day) instead of dumping them all on one Review Day.

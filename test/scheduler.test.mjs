@@ -360,3 +360,41 @@ test('recordSyncedSolve tags source (leetcode default, neetcode explicit)', () =
   const round = S.sanitizeState(JSON.parse(JSON.stringify(s)));
   assert.equal(round.problems.a2.attempts[0].source, 'neetcode');
 });
+
+test('editAttempt corrects a misclicked rating and recalculates the schedule', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a1', '2026-07-01', S.RATINGS.GOOD, 10); // step 0, next 07-04
+  S.recordReview(s, 'a1', '2026-07-04', S.RATINGS.GOOD); // misclick: meant Struggled, step 0->1, next 07-11
+  S.editAttempt(s, 'a1', 1, S.RATINGS.HARD); // fix: struggled -> stays step 0, same-tier +3
+  assert.equal(s.problems.a1.step, 0);
+  assert.equal(s.problems.a1.nextReview, '2026-07-07');
+  assert.equal(s.problems.a1.attempts[1].rating, S.RATINGS.HARD);
+});
+
+test('deleteAttempt on a problem\'s only attempt reverts it to unseen and clears today\'s dayLog', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a2', '2026-07-01', S.RATINGS.GOOD, 10);
+  assert.deepEqual(s.dayLog['2026-07-01'].doneNew, ['a2']);
+  S.deleteAttempt(s, 'a2', 0, '2026-07-01');
+  assert.equal(s.problems.a2.status, 'unseen');
+  assert.equal(s.problems.a2.step, 0);
+  assert.equal(s.problems.a2.nextReview, null);
+  assert.equal(s.problems.a2.attempts.length, 0);
+  assert.deepEqual(s.dayLog['2026-07-01'].doneNew, []);
+});
+
+test('deleteAttempt recalculates from remaining history and only touches today\'s dayLog', () => {
+  const s = freshState();
+  S.recordSolve(s, 'a3', '2026-07-01', S.RATINGS.GOOD, 10); // step 0, next 07-04
+  S.recordReview(s, 'a3', '2026-07-04', S.RATINGS.GOOD); // step 1, next 07-11
+  S.recordReview(s, 'a3', '2026-07-11', S.RATINGS.GOOD); // step 2 (top), next +30, mastered
+  assert.equal(s.problems.a3.status, 'mastered');
+  // Delete the middle review (index 1); today is far from any attempt date.
+  S.deleteAttempt(s, 'a3', 1, '2026-07-20');
+  assert.equal(s.problems.a3.attempts.length, 2);
+  assert.equal(s.problems.a3.step, 1); // recalculated from solve + the one remaining review
+  assert.equal(s.problems.a3.status, 'solved'); // no longer mastered
+  assert.equal(s.problems.a3.nextReview, '2026-07-18'); // 07-11 + reviewSteps[1]=7
+  // The deleted attempt's own day (07-11) is untouched — only "today" (07-20) would be cleaned.
+  assert.deepEqual(s.dayLog['2026-07-11'].doneReviews, ['a3']);
+});
