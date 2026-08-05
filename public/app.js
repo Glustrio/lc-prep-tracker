@@ -3,7 +3,7 @@
 
 import { PROBLEMS, TOPICS } from '/problems.js';
 import * as S from '/scheduler.js';
-import { RESOURCE_SECTIONS, TIPS, METHOD_NOTE } from '/resources.js';
+import { RESOURCE_SECTIONS, TIPS, METHOD_NOTE, TOPIC_RESOURCES } from '/resources.js';
 
 // Roadmap problems + user-added customs; rebuilt whenever state changes shape.
 let ALL = PROBLEMS;
@@ -312,6 +312,19 @@ function roadmap() {
     const pct = t.total ? (t.solved / t.total) * 100 : 0;
     row.append(el('div', { class: 'bar' }, el('i', { class: pct >= 100 ? 'full' : '', style: `width:${pct}%` })));
     if (open) {
+      const tr = TOPIC_RESOURCES[t.topic];
+      if (tr) {
+        const learn = el('div', { class: 'topic-learn' },
+          el('div', { class: 'res-name' }, 'Learn this topic'),
+          tr.blurb ? el('div', { class: 'sub', style: 'margin:4px 0 8px' }, tr.blurb) : null,
+          el('div', { class: 'learn-links' },
+            tr.video ? el('a', { class: 'learn-link', href: tr.video.url, target: '_blank', rel: 'noopener noreferrer',
+              onclick: (ev) => ev.stopPropagation() }, '▶ Watch: ', tr.video.name) : null,
+            tr.article ? el('a', { class: 'learn-link', href: tr.article.url, target: '_blank', rel: 'noopener noreferrer',
+              onclick: (ev) => ev.stopPropagation() }, '📖 Read: ', tr.article.name) : null,
+          ));
+        row.append(learn);
+      }
       const list = el('div', { class: 'topic-problems' });
       for (const p of S.activeProblems(state, ALL).filter(p => p.topic === t.topic)) {
         const e = state.problems[p.id];

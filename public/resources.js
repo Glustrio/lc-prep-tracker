@@ -85,3 +85,106 @@ export const METHOD_NOTE = {
     'Everything is free: this app runs locally on your machine, and it only talks to LeetCode’s public API when you press Sync.',
   ],
 };
+
+// Per-topic learning resources, shown inline in the Roadmap tab. For each of the
+// 18 NeetCode roadmap topics: the best free video walkthrough (NeetCode — every
+// video id below was verified real via YouTube's oEmbed endpoint) and the best
+// free written guide. Article links are Tech Interview Handbook per-topic pages
+// (free; they work in a browser) except Greedy/Bit Manipulation which use
+// GeeksforGeeks. Keys must exactly match TOPICS in problems.js. Links only —
+// nothing is fetched until you click, so the strict CSP and local-only model
+// stay intact.
+const yt = (id) => `https://www.youtube.com/watch?v=${id}`;
+
+export const TOPIC_RESOURCES = {
+  'Arrays & Hashing': {
+    blurb: 'The arrays & hashing pattern uses a hash set or map to remember elements you’ve already seen for O(1) lookups; reach for it to detect duplicates, count frequencies, or find complements without slow nested-loop scans.',
+    video: { name: 'Contains Duplicate — NeetCode', videoId: '3OamzN90kPg', url: yt('3OamzN90kPg') },
+    article: { name: 'Tech Interview Handbook: Array cheatsheet', url: 'https://www.techinterviewhandbook.org/algorithms/array/' },
+  },
+  'Two Pointers': {
+    blurb: 'The two-pointers pattern moves two indices through a sequence (from both ends or at different speeds) to solve problems in a single pass — ideal for finding pairs, comparing elements, or in-place work on sorted arrays and strings.',
+    video: { name: 'Valid Palindrome — NeetCode', videoId: 'jJXJ16kPFWg', url: yt('jJXJ16kPFWg') },
+    article: { name: 'Tech Interview Handbook: Two Pointers (Arrays)', url: 'https://www.techinterviewhandbook.org/algorithms/array/' },
+  },
+  'Sliding Window': {
+    blurb: 'The sliding window keeps a moving contiguous range over an array or string, expanding and shrinking its two boundaries to track a running result in one pass; use it for the best or valid contiguous subarray/substring.',
+    video: { name: 'Best Time to Buy & Sell Stock — NeetCode', videoId: '1pkOgXD63yU', url: yt('1pkOgXD63yU') },
+    article: { name: 'Tech Interview Handbook: Sliding Window (Arrays)', url: 'https://www.techinterviewhandbook.org/algorithms/array/' },
+  },
+  'Stack': {
+    blurb: 'A stack is a LIFO structure that pushes and pops from one end; reach for it when you must process the most recently seen item first — matching brackets, evaluating expressions, backtracking, or a monotonic running context.',
+    video: { name: 'Valid Parentheses — NeetCode', videoId: 'WTzjTskDFMg', url: yt('WTzjTskDFMg') },
+    article: { name: 'Tech Interview Handbook: Stack', url: 'https://www.techinterviewhandbook.org/algorithms/stack/' },
+  },
+  'Binary Search': {
+    blurb: 'Binary search repeatedly halves a sorted (or monotonic) search space to find a target in O(log n); use it whenever the input is sorted or you can frame the answer as the smallest/largest value satisfying a monotonic condition.',
+    video: { name: 'Binary Search — NeetCode', videoId: 's4DPM8ct1pI', url: yt('s4DPM8ct1pI') },
+    article: { name: 'Tech Interview Handbook: Sorting & Searching', url: 'https://www.techinterviewhandbook.org/algorithms/sorting-searching/' },
+  },
+  'Linked List': {
+    blurb: 'A linked list chains nodes with pointers, so you manipulate next-pointers directly using fast/slow two pointers and iterative reversal; reach for it to reorder, reverse, detect cycles, or find the middle in O(1) extra space.',
+    video: { name: 'Reverse Linked List — NeetCode', videoId: 'G0_I-ZF0S38', url: yt('G0_I-ZF0S38') },
+    article: { name: 'Tech Interview Handbook: Linked List', url: 'https://www.techinterviewhandbook.org/algorithms/linked-list/' },
+  },
+  'Trees': {
+    blurb: 'Trees model hierarchical data and are solved with recursive DFS (pre/in/post-order) or queue-based BFS (level-order); reach for this whenever a problem involves parent-child relationships, path/depth computations, or structural comparison.',
+    video: { name: 'Invert Binary Tree — NeetCode', videoId: 'OnSn2XEQ4MY', url: yt('OnSn2XEQ4MY') },
+    article: { name: 'Tech Interview Handbook: Tree', url: 'https://www.techinterviewhandbook.org/algorithms/tree/' },
+  },
+  'Tries': {
+    blurb: 'A trie (prefix tree) stores strings character-by-character along shared branches; use it whenever you need fast prefix lookups, autocomplete, or word-search over a set of strings.',
+    video: { name: 'Implement Trie (Prefix Tree) — NeetCode', videoId: 'oobqoCJlHA0', url: yt('oobqoCJlHA0') },
+    article: { name: 'Tech Interview Handbook: Trie', url: 'https://www.techinterviewhandbook.org/algorithms/trie/' },
+  },
+  'Heap / Priority Queue': {
+    blurb: 'A heap (priority queue) keeps a collection partially ordered so you can repeatedly pull the smallest or largest element in O(log n); reach for it on top-K, running-median, merge-k-sorted-lists, and scheduling problems.',
+    video: { name: 'Kth Largest Element in a Stream — NeetCode', videoId: 'hOjcdrqMoQ8', url: yt('hOjcdrqMoQ8') },
+    article: { name: 'Tech Interview Handbook: Heap', url: 'https://www.techinterviewhandbook.org/algorithms/heap/' },
+  },
+  'Backtracking': {
+    blurb: 'Backtracking incrementally builds candidate solutions with DFS and prunes any partial path the moment it can’t lead to a valid answer; use it for subsets, permutations, combinations, and constraint puzzles like N-Queens or Sudoku.',
+    video: { name: 'Subsets (Backtracking) — NeetCode', videoId: 'REOH22Xwdkk', url: yt('REOH22Xwdkk') },
+    article: { name: 'Tech Interview Handbook: Recursion & Backtracking', url: 'https://www.techinterviewhandbook.org/algorithms/recursion/' },
+  },
+  'Graphs': {
+    blurb: 'Graphs model entities (nodes) connected by relationships (edges) and are traversed with BFS or DFS; reach for this on grid/matrix problems, connected components, shortest paths, cycle detection, and reachability.',
+    video: { name: 'Number of Islands (BFS/DFS) — NeetCode', videoId: 'pV2kpPD66nE', url: yt('pV2kpPD66nE') },
+    article: { name: 'Tech Interview Handbook: Graph', url: 'https://www.techinterviewhandbook.org/algorithms/graph/' },
+  },
+  'Advanced Graphs': {
+    blurb: 'Advanced graphs cover weighted-graph algorithms — shortest path (Dijkstra, Bellman-Ford), minimum spanning tree (Prim, Kruskal), topological sort, and Eulerian paths — for weighted edges, minimum-cost connections, or dependency ordering.',
+    video: { name: 'Reconstruct Itinerary — NeetCode', videoId: 'ZyB_gQ8vqGA', url: yt('ZyB_gQ8vqGA') },
+    article: { name: 'Tech Interview Handbook: Graph (advanced)', url: 'https://www.techinterviewhandbook.org/algorithms/graph/' },
+  },
+  '1-D Dynamic Programming': {
+    blurb: '1-D DP builds an answer over a single sequence of overlapping subproblems, storing results in a 1-D array or a few rolling variables; use it when each position depends only on a small number of earlier positions (Climbing Stairs, House Robber).',
+    video: { name: 'Climbing Stairs (DP) — NeetCode', videoId: 'Y0lT9Fck7qI', url: yt('Y0lT9Fck7qI') },
+    article: { name: 'Tech Interview Handbook: Dynamic Programming', url: 'https://www.techinterviewhandbook.org/algorithms/dynamic-programming/' },
+  },
+  '2-D Dynamic Programming': {
+    blurb: '2-D DP fills a two-dimensional table where each cell is built from earlier subproblems; it’s the go-to when the state depends on two changing dimensions — grid coordinates, two sequences, or index ranges (unique paths, edit distance, LCS).',
+    video: { name: 'Unique Paths (2-D DP) — NeetCode', videoId: 'IlEsdxuD4lY', url: yt('IlEsdxuD4lY') },
+    article: { name: 'Tech Interview Handbook: Dynamic Programming', url: 'https://www.techinterviewhandbook.org/algorithms/dynamic-programming/' },
+  },
+  'Greedy': {
+    blurb: 'Greedy makes the locally optimal choice at each step (often after sorting or using a heap), and works when a problem has the greedy-choice property and optimal substructure — as in interval scheduling or Kadane’s maximum subarray.',
+    video: { name: 'Maximum Subarray (Kadane) — NeetCode', videoId: '5WZl3MMT0Eg', url: yt('5WZl3MMT0Eg') },
+    article: { name: 'GeeksforGeeks: Greedy Algorithms', url: 'https://www.geeksforgeeks.org/greedy-algorithms/' },
+  },
+  'Intervals': {
+    blurb: 'The intervals pattern sorts ranges by start (or end) and makes a single pass to merge, insert, or detect overlaps; reach for it whenever you’re given [start, end] pairs and asked to merge, insert, or count conflicts.',
+    video: { name: 'Insert Interval — NeetCode', videoId: 'A8NUOmlwOlM', url: yt('A8NUOmlwOlM') },
+    article: { name: 'Tech Interview Handbook: Interval', url: 'https://www.techinterviewhandbook.org/algorithms/interval/' },
+  },
+  'Math & Geometry': {
+    blurb: 'Math & geometry problems manipulate numbers or grid coordinates directly with arithmetic rules and in-place index transformations (layer-by-layer rotation, spiral traversal) rather than a standard data-structure algorithm.',
+    video: { name: 'Rotate Image — NeetCode', videoId: 'fMSJSS7eO1w', url: yt('fMSJSS7eO1w') },
+    article: { name: 'Tech Interview Handbook: Geometry', url: 'https://www.techinterviewhandbook.org/algorithms/geometry/' },
+  },
+  'Bit Manipulation': {
+    blurb: 'Bit manipulation uses bitwise operators (AND, OR, XOR, shifts) to set, clear, toggle, or count individual bits directly — ideal for O(1)-per-bit tricks like finding a unique number, checking powers of two, or subset masks.',
+    video: { name: 'Single Number — NeetCode', videoId: 'qMPX1AOa83k', url: yt('qMPX1AOa83k') },
+    article: { name: 'GeeksforGeeks: All about Bit Manipulation', url: 'https://www.geeksforgeeks.org/dsa/all-about-bit-manipulation/' },
+  },
+};

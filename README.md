@@ -38,6 +38,10 @@ Keep it running in a terminal tab, or start it on demand; your progress lives in
   slug happens to match LeetCode's slug (roughly 60% in practice); the rest
   can be marked solved by hand.
 - **Direct links** to each problem on LeetCode and its free NeetCode video solution.
+- **Learn each topic from the Roadmap**: expand any topic (Two Pointers, Stack, …)
+  to see a one-line explanation plus the best free video walkthrough (NeetCode) and
+  written guide (Tech Interview Handbook / GeeksforGeeks) for that pattern. Links
+  only — nothing is fetched until you click, so the strict CSP stays intact.
 - **Stats**: streak, progress by topic/difficulty, 14-day review forecast.
 - **Resources tab**: curated free interview-prep resources (system design,
   behavioral, mocks) plus distilled community advice.
